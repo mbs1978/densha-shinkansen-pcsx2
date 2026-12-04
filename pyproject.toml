@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "densha-shinkansen-pcsx2"
+version = "0.1.0"
+description = "macOS libusb bridge for the Taito Densha de GO! Shinkansen controller (TCPP-20011) and PCSX2"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["densha-de-go", "shinkansen", "tcpp-20011", "pcsx2", "libusb", "macos"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: MacOS X",
+    "Operating System :: MacOS :: MacOS X",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Games/Entertainment :: Simulation",
+]
+
+[project.scripts]
+densha-shinkansen = "densha_shinkansen.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
