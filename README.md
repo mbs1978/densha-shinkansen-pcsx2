@@ -100,6 +100,7 @@ PYTHONPATH=src python3 -m densha_shinkansen led-test --rumble
   - `--no-pedal-c` (do not map foot pedal to `C` / `East`)
   - `--no-leds` / `--no-rumble`
   - `--pine-slot SLOT` / `--pine-socket PATH` / `--pine-addr HEX_ADDR`
+  - `--debounce-ms MS` / `--bounce-ms MS` (optional brake notch dwell & oscillation suppression; defaults `0`)
   - `--token TOKEN` / `--token-name NAME` / `--socket PATH`
   - `-v, --verbose`
 - `setup-check`: checks `libusb`, `0ae4:0005`, OpenJoystickDriver, endpoint token, PCSX2, and PINE status

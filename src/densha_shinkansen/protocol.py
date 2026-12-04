@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 
 VENDOR_ID = 0x0AE4
 PRODUCT_ID = 0x0005
@@ -48,6 +49,7 @@ BRAKE_NOTCHES: tuple[tuple[int, str], ...] = (
 )
 
 TRANSITION_BYTE = 0xFF
+SCAN_ZERO_BYTE = 0x00
 
 # PCSX2 dct02_brake() upper thresholds (value >= threshold -> notch)
 # Note: hardware emits 0xFF briefly between detents; filter_transitions() holds the prior notch.
@@ -198,23 +200,130 @@ def decode_brake(raw: int) -> tuple[int, str]:
     return 0, "Release"
 
 
+class _NotchAxisFilter:
+    """Filters 0xFF transition bytes and optional contact bounce for one lever axis."""
+
+    def __init__(
+        self,
+        fallback_raw: int,
+        debounce_ms: float = 0.0,
+        bounce_ms: float = 0.0,
+        bounce_window_ms: float = 500.0,
+    ) -> None:
+        self.fallback_raw = fallback_raw
+        self.debounce_s = max(0.0, debounce_ms / 1000.0)
+        self.bounce_s = max(self.debounce_s, bounce_ms / 1000.0)
+        self.bounce_window_s = max(0.0, bounce_window_ms / 1000.0)
+        self.committed_raw: int | None = None
+        self.pending_raw: int | None = None
+        self.pending_since: float = 0.0
+        self._last_was_transition: bool = False
+        self._bounce_pair: tuple[int, int] | None = None
+        self._bounce_until: float = 0.0
+        self._prev_committed_raw: int | None = None
+        self._last_commit_time: float = float("-inf")
+
+    @property
+    def has_pending(self) -> bool:
+        return self.pending_raw is not None and not self._last_was_transition
+
+    def _required_dwell(self, candidate: int, now: float) -> float:
+        assert self.committed_raw is not None
+        pair = (min(self.committed_raw, candidate), max(self.committed_raw, candidate))
+        recently_flipped_from_candidate = (
+            candidate == self._prev_committed_raw
+            and (now - self._last_commit_time) <= self.bounce_window_s
+        )
+        active_pair_bounce = pair == self._bounce_pair and now <= self._bounce_until
+        if recently_flipped_from_candidate or active_pair_bounce:
+            return self.bounce_s
+        return self.debounce_s
+
+    def _commit(self, raw: int, now: float) -> None:
+        self._prev_committed_raw = self.committed_raw
+        self.committed_raw = raw
+        self._last_commit_time = now
+        self.pending_raw = None
+
+    def feed(self, raw: int, now: float) -> int:
+        """Process a newly received raw notch byte and return the filtered byte."""
+        if raw == TRANSITION_BYTE or raw == SCAN_ZERO_BYTE:
+            self._last_was_transition = True
+            if self.pending_raw is not None:
+                self.pending_since = now
+            return self.fallback_raw if self.committed_raw is None else self.committed_raw
+
+        self._last_was_transition = False
+        if self.committed_raw is None or self.debounce_s <= 0.0:
+            self._commit(raw, now)
+            return raw
+
+        if raw == self.committed_raw:
+            if self.pending_raw is not None:
+                self._bounce_pair = (
+                    min(self.committed_raw, self.pending_raw),
+                    max(self.committed_raw, self.pending_raw),
+                )
+                self._bounce_until = now + self.bounce_window_s
+                self.pending_raw = None
+            return self.committed_raw
+
+        required_s = self._required_dwell(raw, now)
+        if required_s > self.debounce_s:
+            self._bounce_pair = (min(self.committed_raw, raw), max(self.committed_raw, raw))
+            self._bounce_until = now + self.bounce_window_s
+
+        if raw != self.pending_raw:
+            self.pending_raw = raw
+            self.pending_since = now
+        elif (now - self.pending_since) >= required_s:
+            self._commit(raw, now)
+
+        return self.committed_raw
+
+    def flush(self, now: float) -> bool:
+        """Commit a pending notch if it has stayed settled past its required dwell."""
+        if self.committed_raw is None or self.pending_raw is None or self._last_was_transition:
+            return False
+        required_s = self._required_dwell(self.pending_raw, now)
+        if (now - self.pending_since) >= required_s:
+            self._commit(self.pending_raw, now)
+            return True
+        return False
+
+
 class TransitionFilter:
-    """Holds the last stable Power/Brake notch whenever the optical encoder emits 0xFF between detents."""
+    """Filters optical 0xFF transition spikes and optional brake/power contact chatter."""
 
-    def __init__(self) -> None:
-        self._last_brake_raw: int = 0xFB  # EB
-        self._last_power_raw: int = 0x12  # N
+    def __init__(
+        self,
+        brake_debounce_ms: float = 0.0,
+        brake_bounce_ms: float = 0.0,
+        power_debounce_ms: float = 0.0,
+        bounce_window_ms: float = 500.0,
+    ) -> None:
+        self._brake = _NotchAxisFilter(
+            fallback_raw=0xFB,  # EB
+            debounce_ms=brake_debounce_ms,
+            bounce_ms=brake_bounce_ms,
+            bounce_window_ms=bounce_window_ms,
+        )
+        self._power = _NotchAxisFilter(
+            fallback_raw=0x12,  # N
+            debounce_ms=power_debounce_ms,
+            bounce_ms=0.0,
+            bounce_window_ms=bounce_window_ms,
+        )
+        self._last_state: ShinkansenState | None = None
 
-    def apply(self, state: ShinkansenState) -> ShinkansenState:
-        """Return a ShinkansenState with 0xFF transition values replaced by the previous valid notch."""
-        brake_raw = self._last_brake_raw if state.brake_raw == TRANSITION_BYTE else state.brake_raw
-        power_raw = self._last_power_raw if state.power_raw == TRANSITION_BYTE else state.power_raw
-        self._last_brake_raw = brake_raw
-        self._last_power_raw = power_raw
+    @property
+    def has_pending(self) -> bool:
+        """Return True if either axis has a pending notch waiting to settle."""
+        return self._brake.has_pending or self._power.has_pending
 
+    def _with_notches(self, state: ShinkansenState, brake_raw: int, power_raw: int) -> ShinkansenState:
         if brake_raw == state.brake_raw and power_raw == state.power_raw:
             return state
-
         brake_idx, brake_label = decode_brake(brake_raw)
         power_idx, power_label = decode_power(power_raw)
         return ShinkansenState(
@@ -231,6 +340,30 @@ class TransitionFilter:
             pedal_pressed=state.pedal_pressed,
             dpad=state.dpad,
             buttons=state.buttons,
+        )
+
+    def apply(self, state: ShinkansenState, now: float | None = None) -> ShinkansenState:
+        """Filter transition spikes and contact chatter on a newly read ShinkansenState."""
+        ts = time.monotonic() if now is None else now
+        self._last_state = state
+        brake_raw = self._brake.feed(state.brake_raw, ts)
+        power_raw = self._power.feed(state.power_raw, ts)
+        return self._with_notches(state, brake_raw, power_raw)
+
+    def flush(self, now: float | None = None) -> ShinkansenState | None:
+        """Return an updated ShinkansenState if a pending notch finished settling."""
+        if self._last_state is None:
+            return None
+        ts = time.monotonic() if now is None else now
+        brake_changed = self._brake.flush(ts)
+        power_changed = self._power.flush(ts)
+        if not (brake_changed or power_changed):
+            return None
+        assert self._brake.committed_raw is not None and self._power.committed_raw is not None
+        return self._with_notches(
+            self._last_state,
+            self._brake.committed_raw,
+            self._power.committed_raw,
         )
 
 

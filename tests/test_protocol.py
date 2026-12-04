@@ -80,6 +80,37 @@ class ProtocolTests(unittest.TestCase):
         held = tf.apply(trans)
         self.assertEqual(held.brake_label, "B5")
         self.assertEqual(held.brake_raw, 0xA7)
+        zero_brake = decode_packet(bytes.fromhex("00 12 ff 08 00 00"))
+        assert zero_brake is not None
+        held_zero = tf.apply(zero_brake)
+        self.assertEqual(held_zero.brake_label, "B5")
+        self.assertEqual(held_zero.brake_raw, 0xA7)
+
+    def test_brake_debounce_and_oscillation_guard(self) -> None:
+        tf = TransitionFilter(brake_debounce_ms=60.0, brake_bounce_ms=160.0, bounce_window_ms=500.0)
+        b3 = decode_packet(bytes.fromhex("70 12 ff 08 00 00"))
+        b2 = decode_packet(bytes.fromhex("54 12 ff 08 00 00"))
+        b4 = decode_packet(bytes.fromhex("8b 12 ff 08 00 00"))
+        p3 = decode_packet(bytes.fromhex("70 48 ff 08 00 00"))
+        assert b3 is not None and b2 is not None and b4 is not None and p3 is not None
+
+        # First valid packet commits immediately.
+        self.assertEqual(tf.apply(b3, now=1.00).brake_label, "B3")
+        # Power stays un-debounced (instant response).
+        self.assertEqual(tf.apply(p3, now=1.01).power_label, "P3")
+        # Rapid B3 <-> B2 chatter (< 60 ms) never emits B2.
+        self.assertEqual(tf.apply(b2, now=1.02).brake_label, "B3")
+        self.assertEqual(tf.apply(b3, now=1.05).brake_label, "B3")
+        # Even a longer 110 ms B2 glitch during active (B2, B3) chatter stays suppressed (< 160 ms).
+        self.assertEqual(tf.apply(b2, now=1.10).brake_label, "B3")
+        self.assertIsNone(tf.flush(now=1.21))
+        self.assertEqual(tf.apply(b3, now=1.22).brake_label, "B3")
+        # A deliberate move to a different notch (B4) commits once settled for 60 ms.
+        self.assertEqual(tf.apply(b4, now=1.30).brake_label, "B3")
+        self.assertIsNone(tf.flush(now=1.34))
+        flushed = tf.flush(now=1.37)
+        assert flushed is not None
+        self.assertEqual(flushed.brake_label, "B4")
 
     def test_bcd_and_output_roundtrip(self) -> None:
         self.assertEqual(int_to_bcd_le(120), bytes([0x20, 0x01]))

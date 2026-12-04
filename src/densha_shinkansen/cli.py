@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -77,7 +78,8 @@ def cmd_monitor(args: argparse.Namespace) -> int:
                     continue
                 last_state = state
                 packets_seen += 1
-                print(_format_state(state, raw=raw if args.raw else None), flush=True)
+                prefix = f"[{time.monotonic() - start:7.3f}s] " if args.timestamps else ""
+                print(prefix + _format_state(state, raw=raw if args.raw else None), flush=True)
                 if args.count and packets_seen >= args.count:
                     break
     except KeyboardInterrupt:
@@ -183,8 +185,10 @@ class _PineLedSync:
                 self._last_payload = raw
                 if self.verbose:
                     out = ShinkansenOutput.from_bytes(raw)
+                    speed_str = " ---" if out.speedometer > 999 else f"{out.speedometer:4d}"
+                    atc_str = " ---" if out.atc_limit > 999 else f"{out.atc_limit:4d}"
                     print(
-                        f"[LED] Speed={out.speedometer:3d} ATC={out.atc_limit:3d} "
+                        f"[LED] Speed={speed_str} ATC={atc_str} "
                         f"Gauge={out.speed_gauge:2d}/22 Appr={out.limit_approach:2d}/10 "
                         f"Door={'ON' if out.door_lamp else 'off'}",
                         flush=True,
@@ -216,7 +220,10 @@ def cmd_bridge(args: argparse.Namespace) -> int:
     keepalive_interval = 0.5
     last_tx = 0.0
     last_state: ShinkansenState | None = None
-    notch_filter = TransitionFilter()
+    notch_filter = TransitionFilter(
+        brake_debounce_ms=args.debounce_ms,
+        brake_bounce_ms=args.bounce_ms,
+    )
     pine_addr = int(args.pine_addr, 0) if args.pine_addr else None
     led_sync = (
         _PineLedSync(
@@ -246,31 +253,46 @@ def cmd_bridge(args: argparse.Namespace) -> int:
             pad.send_frame({"axes": {"LeftTrigger": 0.0, "RightTrigger": 0.0}} if args.axis_mode == "triggers" else {})
             last_tx = time.monotonic()
 
+            stop_led = threading.Event()
+            led_thread: threading.Thread | None = None
+            if led_sync is not None:
+                def _led_worker() -> None:
+                    while not stop_led.is_set():
+                        led_sync.tick(dev, time.monotonic())
+                        stop_led.wait(0.033)
+
+                led_thread = threading.Thread(target=_led_worker, daemon=True)
+                led_thread.start()
+
             try:
                 while True:
-                    result = dev.read_state(timeout_ms=20 if led_sync else 100)
+                    timeout_ms = 10 if notch_filter.has_pending else 250
+                    result = dev.read_state(timeout_ms=timeout_ms)
                     now = time.monotonic()
                     if result is not None:
                         raw_state, _ = result
-                        state = notch_filter.apply(raw_state)
-                        if state != last_state:
-                            frame = state.to_ojd_frame(
-                                axis_mode=args.axis_mode,
-                                pedal_as_c=not args.no_pedal_c,
-                            )
-                            pad.send_frame(frame)
-                            last_state = state
-                            last_tx = now
-                            if args.verbose:
-                                print(_format_state(state), flush=True)
+                        state: ShinkansenState | None = notch_filter.apply(raw_state, now=now)
+                    else:
+                        state = notch_filter.flush(now=now)
+
+                    if state is not None and state != last_state:
+                        frame = state.to_ojd_frame(
+                            axis_mode=args.axis_mode,
+                            pedal_as_c=not args.no_pedal_c,
+                        )
+                        pad.send_frame(frame)
+                        last_state = state
+                        last_tx = now
+                        if args.verbose:
+                            print(_format_state(state), flush=True)
                     elif (now - last_tx) >= keepalive_interval:
                         pad.send_keepalive()
                         last_tx = now
-
-                    if led_sync is not None:
-                        led_sync.tick(dev, now)
             finally:
                 if led_sync is not None:
+                    stop_led.set()
+                    if led_thread is not None:
+                        led_thread.join(timeout=1.0)
                     led_sync.close(dev)
     except KeyboardInterrupt:
         print("\nBridge stopped.")
@@ -387,6 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
     mon = sub.add_parser("monitor", help="Read and decode live USB packets from the controller")
     mon.add_argument("--raw", action="store_true", help="Include raw hex bytes")
     mon.add_argument("--show-transitions", action="store_true", help="Show raw 0xFF between-notch transitions")
+    mon.add_argument("--timestamps", action="store_true", help="Prefix each line with elapsed seconds")
     mon.add_argument("--all", dest="changes_only", action="store_false", help="Print duplicate packets too")
     mon.add_argument("--count", type=int, default=0, help="Exit after N decoded packets")
     mon.add_argument("--duration", type=float, default=0.0, help="Exit after N seconds")
@@ -414,6 +437,8 @@ def build_parser() -> argparse.ArgumentParser:
     br.add_argument("--pine-slot", type=int, default=PINE_DEFAULT_SLOT, help="PCSX2 PINE slot (default: 28011)")
     br.add_argument("--pine-socket", help="Explicit PCSX2 PINE Unix socket path")
     br.add_argument("--pine-addr", help="Override 8-byte EE RAM output buffer address (hex, e.g. 0x0028F590)")
+    br.add_argument("--debounce-ms", type=float, default=0.0, help="Optional brake notch settle time in ms (default: 0)")
+    br.add_argument("--bounce-ms", type=float, default=0.0, help="Optional extra brake dwell in ms after oscillation (default: 0)")
     br.add_argument("-v", "--verbose", action="store_true", help="Print decoded controller and LED changes")
     br.set_defaults(func=cmd_bridge, leds=True)
 
