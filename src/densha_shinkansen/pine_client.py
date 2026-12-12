@@ -9,6 +9,8 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+from .protocol import ShinkansenOutput
+
 PINE_DEFAULT_SLOT = 28011
 
 MSG_READ8 = 0
@@ -30,14 +32,15 @@ EMU_SHUTDOWN = 2
 
 @dataclass(frozen=True, slots=True)
 class GameOutputProfile:
-    """EE RAM address where a PS2 game stores its 8-byte TCPP-20011 output packet."""
+    """EE RAM address where a PS2 game stores its TCPP-20011 output packet or telemetry fields."""
 
     serial: str
     title: str
     output_addr: int
+    kind: str = "usbshinc"  # "usbshinc" (8-byte raw USB packet) or "kyushu_fields"
 
 
-# Verified from each game's EE ELF (USBSHINC SIF RPC 0x40000204 output buffer).
+# Verified from each game's EE ELF (USBSHINC SIF RPC 0x40000204 or USBSNCON 0x4000A004).
 GAME_PROFILES: dict[str, GameOutputProfile] = {
     "SLPM65039": GameOutputProfile(
         serial="SLPM-65039",
@@ -59,7 +62,35 @@ GAME_PROFILES: dict[str, GameOutputProfile] = {
         title="Densha de Go! Ryojou-hen",
         output_addr=0x0024B5B8,
     ),
+    "SLPM67006": GameOutputProfile(
+        serial="SLPM-67006",
+        title="Train Simulator: Kyushu Shinkansen",
+        output_addr=0x0019B1C4,
+        kind="kyushu_fields",
+    ),
 }
+
+
+def build_kyushu_output_bytes(raw: bytes) -> bytes:
+    """Convert SLPM-67006 EE telemetry (0x0019B1C4: speed_i32, atc_i32, door_u8) to TCPP-20011 bytes."""
+    if len(raw) < 9:
+        raise ValueError(f"Expected at least 9 bytes for Kyushu Shinkansen telemetry, got {len(raw)}")
+    speed_raw, atc_raw, door_raw = struct.unpack_from("<iiB", raw, 0)
+    speed = max(0, min(999, speed_raw))
+    atc = max(0, min(999, atc_raw))
+    # Matches SLPM_670.06 @ 0x0016bd54..0x0016bde0:
+    # speed_gauge = clamp((speed + 14) // 15, 0, 22), limit_approach = clamp(speed - (atc - 10), 0, 10)
+    speed_gauge = 0 if speed <= 0 else min(22, (speed + 14) // 15)
+    limit_approach = 0 if (speed <= 0 and atc <= 0) else max(0, min(10, speed - (atc - 10)))
+    return ShinkansenOutput(
+        left_rumble=False,
+        right_rumble=False,
+        door_lamp=bool(door_raw & 0x01),
+        limit_approach=limit_approach,
+        speed_gauge=speed_gauge,
+        speedometer=speed,
+        atc_limit=atc,
+    ).to_bytes()
 
 
 class PINEError(RuntimeError):
@@ -96,9 +127,27 @@ def resolve_pine_socket_path(slot: int = PINE_DEFAULT_SLOT, explicit: str | None
 
 
 def read_pcsx2_pine_setting() -> tuple[bool | None, int]:
-    """Read EnablePINE and PINESlot from macOS PCSX2.ini if accessible."""
-    ini_path = Path.home() / "Library" / "Application Support" / "PCSX2" / "inis" / "PCSX2.ini"
-    if not ini_path.exists():
+    """Read EnablePINE and PINESlot from PCSX2.ini across macOS, Linux, and Windows."""
+    import sys
+
+    candidates: list[Path] = []
+    if sys.platform == "darwin":
+        candidates.append(Path.home() / "Library" / "Application Support" / "PCSX2" / "inis" / "PCSX2.ini")
+    elif sys.platform.startswith("win"):
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            candidates.append(Path(appdata) / "PCSX2" / "inis" / "PCSX2.ini")
+        candidates.append(Path.home() / "Documents" / "PCSX2" / "inis" / "PCSX2.ini")
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        cfg_root = Path(xdg) if xdg else (Path.home() / ".config")
+        candidates.append(cfg_root / "PCSX2" / "inis" / "PCSX2.ini")
+        candidates.append(
+            Path.home() / ".var" / "app" / "net.pcsx2.PCSX2" / "config" / "PCSX2" / "inis" / "PCSX2.ini"
+        )
+
+    ini_path = next((p for p in candidates if p.exists()), None)
+    if ini_path is None:
         return None, PINE_DEFAULT_SLOT
     enabled: bool | None = None
     slot = PINE_DEFAULT_SLOT
@@ -215,3 +264,10 @@ class PINEClient:
             cmds.extend(struct.pack("<BI", MSG_READ8, addr + offset))
             offset += 1
         return self._exchange(bytes(cmds))[:length]
+
+    def read_output_packet(self, profile: GameOutputProfile) -> bytes:
+        """Read and return an 8-byte TCPP-20011 output packet for ``profile``."""
+        if profile.kind == "kyushu_fields":
+            return build_kyushu_output_bytes(self.read_bytes(profile.output_addr, 9))
+        addr = profile.output_addr
+        return self.read64(addr) if (addr % 8 == 0) else self.read_bytes(addr, 8)

@@ -1,0 +1,4 @@
+# Taito Densha de GO! Shinkansen USB Controller (TCPP-20011)
+SUBSYSTEM=="usb", ATTR{idVendor}=="0ae4", ATTR{idProduct}=="0005", MODE="0666", TAG+="uaccess"
+# Allow user-space virtual gamepad creation via /dev/uinput
+KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput"

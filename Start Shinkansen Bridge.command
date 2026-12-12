@@ -47,11 +47,11 @@ if ! pgrep -x OpenJoystickDriver >/dev/null 2>&1; then
   done
 fi
 
-echo "Starting Densha de GO! Shinkansen -> PCSX2 bridge..."
+echo "Starting Taito Simulator Controllers Neo-Zen GUI..."
 echo "Keep this window open while playing. Press Ctrl+C to stop."
 echo ""
 
-PYTHONPATH="$PROJECT_DIR/src" "$PYTHON_BIN" -m densha_shinkansen bridge -v
+PYTHONPATH="$PROJECT_DIR/src" "$PYTHON_BIN" -m densha_shinkansen gui -v
 status=$?
 
 if [ "$status" -ne 0 ]; then

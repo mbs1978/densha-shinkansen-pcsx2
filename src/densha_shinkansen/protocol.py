@@ -1,8 +1,9 @@
-"""USB packet decoding and notch mapping for the Taito Shinkansen controller (0ae4:0005)."""
+"""USB packet decoding, notch mapping, step pulsing, and controller models for Taito controllers."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 import time
 
 VENDOR_ID = 0x0AE4
@@ -47,6 +48,10 @@ BRAKE_NOTCHES: tuple[tuple[int, str], ...] = (
     (0xDF, "B7"),
     (0xFB, "EB"),
 )
+
+# PCSX2 Type 2 (TCPP-20001 / dct01) notch byte targets: N..P5 (6), Release..B8..EB (10)
+TYPE2_POWER_BYTES: tuple[int, ...] = (0x00, 0x33, 0x66, 0x99, 0xCC, 0xFF)
+TYPE2_BRAKE_BYTES: tuple[int, ...] = (0x00, 0x1E, 0x3C, 0x5A, 0x78, 0x96, 0xB4, 0xD2, 0xE8, 0xFF)
 
 TRANSITION_BYTE = 0xFF
 SCAN_ZERO_BYTE = 0x00
@@ -119,6 +124,399 @@ BUTTON_TO_OJD: dict[str, str] = {
 
 
 @dataclass(frozen=True, slots=True)
+class GamepadSnapshot:
+    """Platform-agnostic virtual gamepad state shared across OJD, uinput, ViGEm, and RetroArch UDP."""
+
+    axes: dict[str, float] = field(default_factory=dict)
+    buttons: frozenset[str] = field(default_factory=frozenset)
+    dpad: tuple[str, ...] = ()
+
+    def to_ojd_frame(self) -> dict[str, object]:
+        """Convert to an OpenJoystickDriver SDK Frame payload."""
+        frame: dict[str, object] = {"axes": dict(self.axes)}
+        if self.buttons:
+            frame["buttons"] = sorted(self.buttons)
+        if self.dpad:
+            frame["dpad"] = list(self.dpad)
+        return frame
+
+    def to_libretro_bitmask(self) -> int:
+        """Convert digital controls (and >0.5 triggers) to a RetroArch Network Gamepad bitmask."""
+        mask = 0
+        button_bits = {
+            "South": 1 << 0,         # RETRO_DEVICE_ID_JOYPAD_B
+            "West": 1 << 1,          # RETRO_DEVICE_ID_JOYPAD_Y
+            "Back": 1 << 2,          # RETRO_DEVICE_ID_JOYPAD_SELECT
+            "Start": 1 << 3,         # RETRO_DEVICE_ID_JOYPAD_START
+            "East": 1 << 8,          # RETRO_DEVICE_ID_JOYPAD_A
+            "North": 1 << 9,         # RETRO_DEVICE_ID_JOYPAD_X
+            "LeftShoulder": 1 << 10,
+            "RightShoulder": 1 << 11,
+            "LeftStick": 1 << 14,
+            "RightStick": 1 << 15,
+        }
+        dpad_bits = {
+            "DpadUp": 1 << 4,
+            "DpadDown": 1 << 5,
+            "DpadLeft": 1 << 6,
+            "DpadRight": 1 << 7,
+        }
+        for btn in self.buttons:
+            mask |= button_bits.get(btn, 0)
+        for d in self.dpad:
+            mask |= dpad_bits.get(d, 0)
+        if self.axes.get("LeftTrigger", 0.0) >= 0.5:
+            mask |= 1 << 12
+        if self.axes.get("RightTrigger", 0.0) >= 0.5:
+            mask |= 1 << 13
+        return mask
+
+
+def raw_byte_to_norm(raw_byte: int) -> float:
+    """Bias slightly (+0.25/255) so 8-bit virtual controllers that truncate float*255 recover the exact byte."""
+    return min(1.0, max(0.0, round((raw_byte + 0.25) / 255.0, 6)))
+
+
+def rescale_notch(index: int, src_max: int, dst_max: int) -> int:
+    """Proportionally rescale a 0..src_max notch index into 0..dst_max while preserving 0 and max."""
+    if index <= 0 or src_max <= 0 or dst_max <= 0:
+        return 0
+    if index >= src_max:
+        return dst_max
+    scaled = round(index * dst_max / src_max)
+    return max(1, min(dst_max, scaled))
+
+
+def shinkansen_power_to_type2_byte(power_index: int) -> int:
+    """Map Shinkansen power notch 0..13 onto PCSX2 Type 2 (0..5) byte thresholds."""
+    idx = rescale_notch(max(0, power_index), 13, 5)
+    return TYPE2_POWER_BYTES[idx]
+
+
+def shinkansen_brake_to_type2_byte(brake_index: int) -> int:
+    """Map Shinkansen brake notch 0..8 (0=Release, 1..7=B1..B7, 8=EB) onto Type 2 (0..9) byte thresholds."""
+    if brake_index <= 0:
+        return TYPE2_BRAKE_BYTES[0]
+    if brake_index >= 8:
+        return TYPE2_BRAKE_BYTES[9]
+    idx = rescale_notch(brake_index, 7, 8)
+    return TYPE2_BRAKE_BYTES[idx]
+
+
+def _normalize_control(name: str | None) -> tuple[str | None, str | None]:
+    if not name:
+        return None, None
+    if name.startswith("Dpad"):
+        return "dpad", name
+    return "button", name
+
+
+@dataclass(frozen=True, slots=True)
+class StepperConfig:
+    """Configuration for converting absolute Shinkansen levers into step-up/step-down button taps."""
+
+    power_max_notch: int = 5
+    brake_max_service_notch: int = 8
+    power_up_control: str = "DpadDown"
+    power_down_control: str = "DpadUp"
+    power_zero_control: str | None = None
+    brake_up_control: str = "West"
+    brake_down_control: str = "South"
+    brake_release_control: str | None = None
+    eb_control: str | None = "North"
+    hold_eb: bool = False
+    pulse_ms: float = 70.0
+    gap_ms: float = 65.0
+
+
+class _PulseQueue:
+    """Timed button/D-pad tap queue with configurable pulse width and inter-tap gap."""
+
+    def __init__(self, pulse_ms: float = 40.0, gap_ms: float = 35.0) -> None:
+        self.pulse_ms = pulse_ms
+        self.gap_ms = gap_ms
+        self._queue: deque[str] = deque()
+        self._active_control: str | None = None
+        self._phase_until: float = 0.0
+        self._in_gap: bool = False
+
+    @property
+    def has_pending(self) -> bool:
+        return self._active_control is not None or self._in_gap or bool(self._queue)
+
+    def append(self, control: str, count: int = 1) -> None:
+        for _ in range(max(0, count)):
+            self._queue.append(control)
+
+    def cancel_or_append(self, control: str, opposite: str, count: int = 1) -> None:
+        """Cancel queued opposite pulses before appending new pulses in the current direction."""
+        remaining = max(0, count)
+        while remaining > 0 and opposite in self._queue:
+            # Remove the most recently queued opposite pulse
+            for idx in range(len(self._queue) - 1, -1, -1):
+                if self._queue[idx] == opposite:
+                    del self._queue[idx]
+                    remaining -= 1
+                    break
+        self.append(control, remaining)
+
+    def clear_queued(self) -> None:
+        self._queue.clear()
+
+    def prepend(self, control: str) -> None:
+        self._queue.appendleft(control)
+
+    def advance(self, now: float, extra_controls: tuple[str | None, ...] = ()) -> tuple[set[str], set[str]]:
+        pulse_s = max(0.01, self.pulse_ms / 1000.0)
+        gap_s = max(0.01, self.gap_ms / 1000.0)
+        while True:
+            if self._active_control is not None:
+                if now < self._phase_until:
+                    break
+                self._active_control = None
+                self._in_gap = True
+                self._phase_until = now + gap_s
+                continue
+            if self._in_gap:
+                if now < self._phase_until:
+                    break
+                self._in_gap = False
+                continue
+            if self._queue:
+                self._active_control = self._queue.popleft()
+                self._phase_until = now + pulse_s
+                continue
+            break
+
+        buttons: set[str] = set()
+        dpad: set[str] = set()
+        for ctrl in (self._active_control, *extra_controls):
+            kind, name = _normalize_control(ctrl)
+            if kind == "button" and name:
+                buttons.add(name)
+            elif kind == "dpad" and name:
+                dpad.add(name)
+        return buttons, dpad
+
+
+class NotchStepper:
+    """Tracks emulated train notches and emits timed button/D-pad pulses when Shinkansen levers move."""
+
+    def __init__(self, config: StepperConfig) -> None:
+        self.config = config
+        self.current_power: int = 0
+        self.current_brake: int = 0
+        self.in_eb: bool = False
+        self._initialized: bool = False
+        self._power_pulses = _PulseQueue(pulse_ms=config.pulse_ms, gap_ms=config.gap_ms)
+        self._brake_pulses = _PulseQueue(pulse_ms=config.pulse_ms, gap_ms=config.gap_ms)
+
+    @property
+    def has_pending(self) -> bool:
+        return self._power_pulses.has_pending or self._brake_pulses.has_pending
+
+    def update_target(self, state: ShinkansenState, now: float | None = None) -> None:
+        """Compute notch delta from physical ShinkansenState and enqueue required step pulses."""
+        ts = time.monotonic() if now is None else now
+        target_power = rescale_notch(max(0, state.power_index), 13, self.config.power_max_notch)
+        raw_brake = max(0, state.brake_index)
+        target_eb = raw_brake >= 8
+        if target_eb:
+            target_brake = self.config.brake_max_service_notch
+        elif self.config.brake_max_service_notch == 8:
+            # Keep B1..B6 1:1 with the handle markings instead of rescale_notch(4, 7, 8) -> 5 skipping 4.
+            target_brake = (0, 1, 2, 3, 4, 5, 6, 8)[min(7, raw_brake)]
+        else:
+            target_brake = rescale_notch(raw_brake, 7, self.config.brake_max_service_notch)
+
+        if not self._initialized:
+            self._initialized = True
+            self.current_power = target_power
+            self.current_brake = target_brake
+            self.in_eb = target_eb
+            return
+
+        if target_power != self.current_power:
+            if target_power == 0 and self.config.power_zero_control and self.current_power > 1:
+                self._power_pulses.clear_queued()
+                self._power_pulses.append(self.config.power_zero_control)
+            elif target_power > self.current_power:
+                self._power_pulses.cancel_or_append(
+                    self.config.power_up_control,
+                    self.config.power_down_control,
+                    target_power - self.current_power,
+                )
+            else:
+                self._power_pulses.cancel_or_append(
+                    self.config.power_down_control,
+                    self.config.power_up_control,
+                    self.current_power - target_power,
+                )
+            self.current_power = target_power
+
+        if target_eb and not self.in_eb:
+            self._brake_pulses.clear_queued()
+            if self.config.eb_control:
+                if not self.config.hold_eb:
+                    self._brake_pulses.prepend(self.config.eb_control)
+            else:
+                steps_needed = (self.config.brake_max_service_notch + 1) - self.current_brake
+                self._brake_pulses.append(self.config.brake_up_control, max(1, steps_needed))
+            self.current_brake = self.config.brake_max_service_notch
+            self.in_eb = True
+        elif not target_eb and self.in_eb:
+            self.in_eb = False
+            self._brake_pulses.clear_queued()
+            if target_brake == 0 and self.config.brake_release_control:
+                self._brake_pulses.append(self.config.brake_release_control)
+            else:
+                steps_down = (self.config.brake_max_service_notch + 1) - target_brake
+                self._brake_pulses.append(self.config.brake_down_control, max(1, steps_down))
+            self.current_brake = target_brake
+        elif not target_eb and target_brake != self.current_brake:
+            if target_brake == 0 and self.config.brake_release_control and self.current_brake > 1:
+                self._brake_pulses.clear_queued()
+                self._brake_pulses.append(self.config.brake_release_control)
+            elif target_brake > self.current_brake:
+                self._brake_pulses.cancel_or_append(
+                    self.config.brake_up_control,
+                    self.config.brake_down_control,
+                    target_brake - self.current_brake,
+                )
+            else:
+                self._brake_pulses.cancel_or_append(
+                    self.config.brake_down_control,
+                    self.config.brake_up_control,
+                    self.current_brake - target_brake,
+                )
+            self.current_brake = target_brake
+
+        self.advance(ts)
+
+    def advance(self, now: float | None = None) -> tuple[set[str], set[str]]:
+        """Advance pulse/gap timers for both levers and return currently pressed (buttons, dpad) sets."""
+        ts = time.monotonic() if now is None else now
+        p_btns, p_dpad = self._power_pulses.advance(ts)
+        extra = (self.config.eb_control if (self.in_eb and self.config.hold_eb) else None,)
+        b_btns, b_dpad = self._brake_pulses.advance(ts, extra_controls=extra)
+        return p_btns | b_btns, p_dpad | b_dpad
+
+
+@dataclass(frozen=True, slots=True)
+class JetDongleCalibration:
+    """Axis/button mapping and calibration for a PS1-to-USB dongle with Taito Jet de Go! (TCPP-20005)."""
+
+    device_name: str = "PS1-to-USB Jet de Go! Dongle"
+    vendor_id: int | None = None
+    product_id: int | None = None
+    roll_axis: str = "x"
+    pitch_axis: str = "y"
+    throttle_axis: str = "z"
+    roll_min: float = -1.0
+    roll_center: float = 0.0
+    roll_max: float = 1.0
+    pitch_min: float = -1.0
+    pitch_center: float = 0.0
+    pitch_max: float = 1.0
+    throttle_min: float = -1.0
+    throttle_max: float = 1.0
+    invert_roll: bool = False
+    invert_pitch: bool = False
+    invert_throttle: bool = True
+    deadzone: float = 0.06
+    button_map: dict[int, str] = field(
+        default_factory=lambda: {
+            0: "North",         # Triangle (Seatbelts / View)
+            1: "East",          # Circle (Throttle + / Confirm)
+            2: "South",         # Cross (Brake / Throttle -)
+            3: "West",          # Square (Landing Gear)
+            4: "LeftShoulder",  # L1 (Flaps / Center)
+            5: "RightShoulder", # R1 (Flaps / Center)
+            6: "LeftTrigger",   # L2 (Wind indicator)
+            7: "RightTrigger",  # R2
+            8: "Back",          # Select (Camera)
+            9: "Start",         # Start (Pause)
+        }
+    )
+
+    def normalize_centered(self, value: float, vmin: float, vcenter: float, vmax: float, invert: bool) -> float:
+        """Normalize a raw axis reading around center into [-1.0, 1.0] with deadzone."""
+        if value >= vcenter:
+            span = max(1e-6, vmax - vcenter)
+            norm = (value - vcenter) / span
+        else:
+            span = max(1e-6, vcenter - vmin)
+            norm = (value - vcenter) / span
+        norm = max(-1.0, min(1.0, norm))
+        if invert:
+            norm = -norm
+        if abs(norm) < self.deadzone:
+            return 0.0
+        return round(norm, 6)
+
+    def normalize_throttle(self, value: float) -> float:
+        """Normalize raw throttle axis into [0.0, 1.0]."""
+        span = max(1e-6, self.throttle_max - self.throttle_min)
+        norm = (value - self.throttle_min) / span
+        norm = max(0.0, min(1.0, norm))
+        if self.invert_throttle:
+            norm = 1.0 - norm
+        return round(norm, 6)
+
+
+@dataclass(frozen=True, slots=True)
+class JetControllerState:
+    """Normalized snapshot from a Taito Jet de Go! PS1 controller via USB dongle."""
+
+    roll: float       # -1.0 (left) .. +1.0 (right)
+    pitch: float      # -1.0 (push/nose down) .. +1.0 (pull/nose up)
+    throttle: float   # 0.0 (idle) .. 1.0 (max thrust)
+    buttons: frozenset[str] = field(default_factory=frozenset)
+    dpad: frozenset[str] = field(default_factory=frozenset)
+
+
+class ThrottleStepper:
+    """Converts continuous 0..1 Jet de Go! throttle lever into step pulses for PS1/PSP Jet de Go!."""
+
+    def __init__(
+        self,
+        steps: int = 8,
+        up_control: str = "East",
+        down_control: str = "South",
+        pulse_ms: float = 40.0,
+        gap_ms: float = 35.0,
+    ) -> None:
+        self.steps = max(1, steps)
+        self.up_control = up_control
+        self.down_control = down_control
+        self.current_step: int = 0
+        self._initialized = False
+        self._pulses = _PulseQueue(pulse_ms=pulse_ms, gap_ms=gap_ms)
+
+    @property
+    def has_pending(self) -> bool:
+        return self._pulses.has_pending
+
+    def update_target(self, throttle: float, now: float | None = None) -> None:
+        ts = time.monotonic() if now is None else now
+        target = max(0, min(self.steps, round(max(0.0, min(1.0, throttle)) * self.steps)))
+        if not self._initialized:
+            self._initialized = True
+            self.current_step = target
+            return
+        if target > self.current_step:
+            self._pulses.append(self.up_control, target - self.current_step)
+        elif target < self.current_step:
+            self._pulses.append(self.down_control, self.current_step - target)
+        self.current_step = target
+        self.advance(ts)
+
+    def advance(self, now: float | None = None) -> tuple[set[str], set[str]]:
+        ts = time.monotonic() if now is None else now
+        return self._pulses.advance(ts)
+
+
+@dataclass(frozen=True, slots=True)
 class ShinkansenState:
     """Decoded input snapshot from one 6-byte TCPP-20011 USB interrupt packet."""
 
@@ -142,9 +540,33 @@ class ShinkansenState:
         pedal_as_c: bool = True,
     ) -> dict[str, object]:
         """Convert this controller snapshot into an OpenJoystickDriver `Frame` payload."""
-        # Bias slightly (+0.25/255) so 8-bit virtual controllers that truncate float*255 recover the exact byte.
-        power_norm = min(1.0, round((self.power_raw + 0.25) / 255.0, 6))
-        brake_norm = min(1.0, round((self.brake_raw + 0.25) / 255.0, 6))
+        snap = self.to_gamepad_snapshot(axis_mode=axis_mode, pedal_as_c=pedal_as_c)
+        ordered_buttons = [BUTTON_TO_OJD[b] for b in self.buttons]
+        if pedal_as_c and self.pedal_pressed and "East" not in ordered_buttons:
+            ordered_buttons.append("East")
+        frame: dict[str, object] = {"axes": dict(snap.axes)}
+        if ordered_buttons:
+            frame["buttons"] = ordered_buttons
+        if self.dpad:
+            frame["dpad"] = list(self.dpad)
+        return frame
+
+    def to_gamepad_snapshot(
+        self,
+        axis_mode: str = "triggers",
+        pedal_as_c: bool = True,
+        type2_rescale: bool = False,
+    ) -> GamepadSnapshot:
+        """Convert this snapshot into a platform-agnostic GamepadSnapshot for native/analog modes."""
+        if type2_rescale:
+            power_byte = shinkansen_power_to_type2_byte(self.power_index)
+            brake_byte = shinkansen_brake_to_type2_byte(self.brake_index)
+        else:
+            power_byte = self.power_raw
+            brake_byte = self.brake_raw
+
+        power_norm = raw_byte_to_norm(power_byte)
+        brake_norm = raw_byte_to_norm(brake_byte)
 
         if axis_mode == "triggers":
             axes = {
@@ -155,6 +577,12 @@ class ShinkansenState:
             axes = {
                 "LeftStickY": power_norm,
                 "RightStickY": -brake_norm,
+            }
+        elif axis_mode == "dual-stick-switch":
+            # Densha de Go!! Hashirou Yamanote Sen: LeftStickY pulls down (+) for Power, RightStickY pushes up (-) for Brake
+            axes = {
+                "LeftStickY": round(self.power_index / 13.0, 6) if self.power_index > 0 else 0.0,
+                "RightStickY": -round(min(8, self.brake_index) / 8.0, 6) if self.brake_index > 0 else 0.0,
             }
         elif axis_mode == "combined-stick":
             # Single-stick fallback: Power pushes LeftStickY down (+), Brake pushes LeftStickY up (-).
@@ -168,16 +596,15 @@ class ShinkansenState:
         else:
             raise ValueError(f"Unsupported axis_mode: {axis_mode!r}")
 
-        active_buttons = [BUTTON_TO_OJD[b] for b in self.buttons]
-        if pedal_as_c and self.pedal_pressed and "East" not in active_buttons:
-            active_buttons.append("East")
+        active_buttons = {BUTTON_TO_OJD[b] for b in self.buttons}
+        if pedal_as_c and self.pedal_pressed:
+            active_buttons.add("East")
 
-        frame: dict[str, object] = {"axes": axes}
-        if active_buttons:
-            frame["buttons"] = active_buttons
-        if self.dpad:
-            frame["dpad"] = list(self.dpad)
-        return frame
+        return GamepadSnapshot(
+            axes=axes,
+            buttons=frozenset(active_buttons),
+            dpad=self.dpad,
+        )
 
 
 def decode_power(raw: int) -> tuple[int, str]:

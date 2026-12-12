@@ -15,6 +15,7 @@ from typing import TextIO, cast
 
 DEFAULT_API_VERSION = "openjoystickdriver/v1alpha4"
 DEFAULT_TOKEN_PATH = Path.home() / ".config" / "densha-shinkansen" / "ojd_token"
+TAITO_TOKEN_PATH = Path.home() / ".config" / "taito-shinkansen" / "ojd_token"
 
 
 class OJDError(RuntimeError):
@@ -29,20 +30,22 @@ def compute_proof(token: str, nonce: str) -> str:
     return hmac.new(key, message.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def resolve_token(cli_token: str | None = None, token_file: Path = DEFAULT_TOKEN_PATH) -> str:
+def resolve_token(cli_token: str | None = None, token_file: Path | None = None) -> str:
     """Resolve an OJD endpoint token from CLI argument, OJD_TOKEN env var, or saved config file."""
     if cli_token:
         return cli_token.strip()
     env_token = os.environ.get("OJD_TOKEN", "").strip()
     if env_token:
         return env_token
-    if token_file.exists():
-        saved = token_file.read_text(encoding="utf-8").strip()
-        if saved:
-            return saved
+    candidates = [token_file] if token_file is not None else [TAITO_TOKEN_PATH, DEFAULT_TOKEN_PATH]
+    for candidate in candidates:
+        if candidate and candidate.exists():
+            saved = candidate.read_text(encoding="utf-8").strip()
+            if saved:
+                return saved
     raise OJDError(
         "No OpenJoystickDriver token found. Set OJD_TOKEN, pass --token, or save it to "
-        f"{token_file} after running: ojd access grant --token densha --scope control"
+        f"{DEFAULT_TOKEN_PATH} after running: ojd access grant --token densha --scope control"
     )
 
 

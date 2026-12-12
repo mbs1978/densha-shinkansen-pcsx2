@@ -13,6 +13,7 @@ from densha_shinkansen.pine_client import (
     MSG_READ64,
     MSG_STATUS,
     PINEClient,
+    build_kyushu_output_bytes,
     find_game_profile,
     normalize_serial,
 )
@@ -138,6 +139,23 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNotNone(find_game_profile("SLPM-65590"))
         self.assertIsNotNone(find_game_profile("SLPM-65243"))
         self.assertIsNotNone(find_game_profile("SLPM-65148"))
+        kyushu = find_game_profile("SLPM-67006")
+        assert kyushu is not None
+        self.assertEqual(kyushu.output_addr, 0x0019B1C4)
+        self.assertEqual(kyushu.kind, "kyushu_fields")
+
+        # SLPM-67006: speed=255, atc=260, door_closed=1 -> gauge=(255+14)//15=17, appr=255-(260-10)=5
+        kyushu_pkt = build_kyushu_output_bytes(struct.pack("<iiB", 255, 260, 1))
+        decoded = ShinkansenOutput.from_bytes(kyushu_pkt)
+        self.assertEqual(decoded.speedometer, 255)
+        self.assertEqual(decoded.atc_limit, 260)
+        self.assertEqual(decoded.speed_gauge, 17)
+        self.assertEqual(decoded.limit_approach, 5)
+        self.assertTrue(decoded.door_lamp)
+
+        # Idle menu (0, 0, 0) keeps approach bar and door lamp off
+        idle_kyushu = ShinkansenOutput.from_bytes(build_kyushu_output_bytes(struct.pack("<iiB", 0, 0, 0)))
+        self.assertEqual(idle_kyushu, ShinkansenOutput())
 
     def test_pine_client_binary_framing(self) -> None:
         client_sock, server_sock = socket.socketpair()

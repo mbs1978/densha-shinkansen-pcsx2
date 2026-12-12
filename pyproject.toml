@@ -3,18 +3,30 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "densha-shinkansen-pcsx2"
-version = "0.1.0"
-description = "macOS libusb bridge for the Taito Densha de GO! Shinkansen controller (TCPP-20011) and PCSX2"
+name = "taito-simulator-controllers"
+version = "0.2.0"
+description = "Cross-platform Taito Simulator Controllers bridge (Shinkansen TCPP-20011 & Jet de GO! TCPP-20005) for PCSX2, RetroArch, and train/flight simulators"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = []
-keywords = ["densha-de-go", "shinkansen", "tcpp-20011", "pcsx2", "libusb", "macos"]
+keywords = [
+    "taito-simulator-controllers",
+    "taito-shinkansen-controller",
+    "densha-de-go",
+    "jet-de-go",
+    "shinkansen",
+    "tcpp-20011",
+    "tcpp-20005",
+    "retroarch",
+    "pcsx2",
+    "libusb",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
-    "Environment :: MacOS X",
     "Operating System :: MacOS :: MacOS X",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -22,7 +34,12 @@ classifiers = [
     "Topic :: Games/Entertainment :: Simulation",
 ]
 
+[project.optional-dependencies]
+windows = ["vgamepad>=0.1.0"]
+
 [project.scripts]
+taito-sim-controllers = "densha_shinkansen.cli:main"
+taito-shinkansen = "densha_shinkansen.cli:main"
 densha-shinkansen = "densha_shinkansen.cli:main"
 
 [tool.setuptools.packages.find]

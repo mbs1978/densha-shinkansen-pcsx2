@@ -1,127 +1,141 @@
-# densha-shinkansen-pcsx2 (macOS)
+# Taito Simulator Controllers
 
-macOS `libusb` driver and virtual gamepad bridge for the **Taito *Densha de GO!* Shinkansen Controller (`TCPP-20011`, USB `0ae4:0005`)** with **PCSX2**.
+Cross-platform driver, virtual gamepad bridge, RetroArch integration, and telemetry sync for:
+1. **Taito *Densha de GO!* Shinkansen Controller (`TCPP-20011`, USB `0ae4:0005`)** — across **PCSX2**, **RetroArch**, and **every console/arcade/PC train simulator system**.
+2. **Taito *Jet de GO!* PS1 Controller (`TCPP-20005` via PS1-to-USB Dongle)** — for the ***Jet de GO!* series** (PS1, PS2, PSP) and **flight simulator games** across RetroArch, PCSX2, PPSSPP, Dolphin, and PC/Mac flight sims.
 
-## Why a bridge is needed on macOS
+Supported host platforms: **macOS**, **Windows**, **Linux**, and **Android** (with an installable **Neo-Zen Web/PWA GUI** accessible on **iPadOS & iOS** over LAN Wi-Fi).
 
-The PS2 Shinkansen USB controller (`0ae4:0005`) declares USB HID class `0x03` but stalls standard `GET_DESCRIPTOR(Report)` requests, so macOS IOKit HID and PCSX2's SDL3 backend do not enumerate it as a controller.
+---
 
-This tool:
-1. Reads raw 6-byte interrupt IN packets directly from `0ae4:0005` using `libusb-1.0` (no kernel extension or `sudo` needed).
-2. Filters out the hardware's `0xFF` between-detent optical encoder transition spikes so PCSX2 never triggers accidental Emergency Brakes while shifting notches.
-3. Publishes an Apple-signed virtual SDL gamepad (`DualSense Wireless Controller` by default) via [OpenJoystickDriver (OJD)](https://github.com/OpenJoystickDriver/OpenJoystickDriver) over OJD's local SDK socket (SIP stays enabled).
-4. Scales the 14 Power notches (`N`–`P13`, `0x12`–`0xFB`) and 9 Brake notches (`Release`–`B7`–`EB`, `0x1C`–`0xFB`) 1:1 to PCSX2's built-in **Train Controller → Shinkansen** emulation.
-5. **Syncs the controller's LED panel & handle rumble** (speedometer 7-segment display, ATC limit display, 22-LED speed bar, 10-LED limit approach bar, door lamp, and left/right handle rumble) with PS2 games via PCSX2's built-in **PINE** IPC socket.
+## Neo-Zen Web/PWA GUI
 
-## Prerequisites
-
-1. **Python 3.11+ and `libusb`**:
-   ```bash
-   brew install python libusb
-   ```
-2. **OpenJoystickDriver** (v0.6.2+, Apple-signed virtual HID gamepad for macOS):
-   - Download `OpenJoystickDriver-*-macOS.dmg` from [OpenJoystickDriver Releases](https://github.com/OpenJoystickDriver/OpenJoystickDriver/releases) and drag `OpenJoystickDriver.app` into `/Applications`.
-   - Launch **OpenJoystickDriver** and grant **Input Monitoring** / **Accessibility** permissions when prompted.
-   - In OpenJoystickDriver **Settings**, switch to **All Controls** (if shown), open **Advanced**, and click **Install Command-Line Tool** (installs `/usr/local/bin/ojd`).
-   - Enable the local SDK endpoint and create a `control` token:
-     ```bash
-     ojd access enable
-     ojd access grant --token densha --scope control
-     ```
-   - Save the printed token:
-     ```bash
-     mkdir -p ~/.config/densha-shinkansen && chmod 700 ~/.config/densha-shinkansen
-     printf '%s\n' 'PASTE_TOKEN_HERE' > ~/.config/densha-shinkansen/ojd_token
-     chmod 600 ~/.config/densha-shinkansen/ojd_token
-     ```
-
-## Installation
-
-Clone the repo and run directly with `PYTHONPATH=src` (zero third-party pip dependencies), or install editable:
+Launch the zero-dependency Neo-Zen GUI dashboard (dark frosted glass UI with soft state-reactive mood colors, live SVG speedometer dial, 22-bar gauge, ATC limit & 10-LED approach bar, door lock lamp `戸閉`, L/R rumble indicators, Shinkansen 13-notch power & 8-notch brake meters, *Jet de Go!* yoke attitude & thrust view, live button/D-pad/pedal readout, controller/profile selector, and setup actions):
 
 ```bash
-git clone https://github.com/mbs1978/densha-shinkansen-pcsx2.git
-cd densha-shinkansen-pcsx2
-pip install -e .
+PYTHONPATH=src python3 -m densha_shinkansen gui
 ```
+
+- **Windows / macOS / Linux:** Double-click `Start Shinkansen Bridge.command` (macOS) or `scripts\Start-Taito-Controller.bat` (Windows), or run `gui` in terminal to open `http://127.0.0.1:8765`.
+- **Android:** Run inside Termux with USB OTG (`./scripts/termux-shinkansen.sh gui`) and open `http://127.0.0.1:8765` in Chrome/Android browser (or install as PWA).
+- **iPadOS & iOS:** Apple blocks direct non-MFi USB device claims (`0ae4:0005`) on iOS/iPadOS. Connect the controller to your Mac/PC/Linux/Android host, then open the printed LAN URL (`http://<HOST_IP>:8765`) in Safari on iPad/iPhone and tap **Share → Add to Home Screen** for a full-screen Neo-Zen companion dashboard and profile switcher (also works with RetroArch iOS via **Network Gamepad** UDP `55400`).
+- **Tailscale (View from Another Machine Anywhere):** Because the GUI server binds to `0.0.0.0:8765` (or use `--gui-host tailscale` to bind only to your Tailscale IPv4), any machine on your Tailscale tailnet (Windows, macOS, Linux, Android, iPadOS, iOS) can open the **Tailscale IP** (`http://100.x.y.z:8765`) or **MagicDNS URL** (`http://<machine>.ts.net:8765`) printed on startup:
+  - The built-in **Connection & Tailscale Interface** lists this host's Tailscale/MagicDNS/LAN options, active viewer count, and online Tailscale peers (with one-click buttons to switch which host the UI connects to or set a Tailscale device as your **RetroArch Target IP**).
+  - Append `/?view=1` for a distraction-free **Cockpit View** (full-width speedometer, ATC bar, door lamp, and notch gauges).
+  - Pass `--gui-read-only` to prevent remote browsers from changing profiles or stopping the bridge.
+  - Optional HTTPS PWA access over Tailscale: run `tailscale serve --bg 8765` on the controller host and open `https://<machine>.ts.net`.
+
+*(The classic terminal menu remains available via `PYTHONPATH=src python3 -m densha_shinkansen menu`.)*
+
+---
+
+## Architecture & Platform Backends
+
+| Host OS | Hardware Input | Virtual Gamepad Output |
+|---|---|---|
+| **macOS** | `libusb-1.0` (`0ae4:0005`) + `IOKit` HID (PS1-USB dongle) | [OpenJoystickDriver (OJD)](https://github.com/OpenJoystickDriver/OpenJoystickDriver) |
+| **Linux** | `libusb-1.0` (`0ae4:0005`) + `/dev/input/event*` (PS1-USB dongle) | `/dev/uinput` (pure Python, zero pip deps) |
+| **Windows** | `libusb-1.0.dll` (`0ae4:0005` via Zadig WinUSB) + `winmm` (PS1-USB dongle) | `ViGEmBus` via `vgamepad` (Xbox 360 / DualShock 4) |
+| **Android** | Termux `termux-usb` (`--usb-fd` + `libusb_wrap_sys_device`), or LAN bridge from Mac/PC | RetroArch Network Gamepad (`--backend retroarch-udp`, UDP port `55400`, no root), or `/dev/uinput` if rooted |
+
+---
+
+## Supported Systems & Profiles
+
+Run `PYTHONPATH=src python3 -m densha_shinkansen profiles` or use the interactive launcher menu (`Start Shinkansen Bridge.command` on macOS).
+
+### Train Simulator Profiles (Shinkansen `0ae4:0005`)
+- **`pcsx2-shinkansen`** *(default)* — PS2 PCSX2 **Train Controller → Shinkansen** (`N..P13`, `Release..B7..EB`) + **PINE** 7-segment speedometer, ATC limit, 22-LED speed bar, 10-LED limit approach bar, door lamp, and left/right handle rumble.
+- **`pcsx2-type2`** — PS2 PCSX2 **Train Controller → Type 2** (*Densha de Go! 3*, *Train Simulator + Densha de Go! Tokyo Kyukou*; rescales 14P/9B → 6P/10B).
+- **`retroarch-ps1`** — PS1 RetroArch (`Beetle PSX`, `SwanStation`, `PCSX ReARMed`) & DuckStation standard pad (*Densha de Go! 1, 2, Nagoya, Pro*, *Kisha de Go!*, *The Train*).
+- **`duckstation-native`** — DuckStation standalone `Densha de Go!` analog axis mode.
+- **`retroarch-psp`** — PSP RetroArch (`PPSSPP`) & PPSSPP standalone (*Densha de Go! Pocket* series, *Final*, *Tokyo Kyukou*).
+- **`retroarch-n64`** — N64 RetroArch (`Mupen64Plus-Next`, `ParaLLEl N64`) (*Densha de Go! 64*).
+- **`retroarch-dreamcast`** — Dreamcast RetroArch / Standalone (`Flycast`) (*Densha de Go! 2 Kousoku-hen 3000-bandai*).
+- **`retroarch-saturn`** — Sega Saturn RetroArch (`Beetle Saturn`, `Kronos`, `Yabause`) (*Densha de Go! EX*).
+- **`retroarch-wii`** — Wii RetroArch / Standalone (`Dolphin`) (*Densha de Go! Shinkansen EX*).
+- **`retroarch-ds`** — Nintendo DS RetroArch (`melonDS`, `DeSmuME`) (*Showa Yamanote*).
+- **`retroarch-mame`** / **`retroarch-mame-analog`** — Arcade MAME (*Densha de Go! 1, EX, 2, 3* via step Inc/Dec or analog axes).
+- **`retroarch-lrps2`** — RetroArch `LRPS2` & Ongakukan *Train Simulator* DualShock 2 step mode.
+- **`rpcs3-railfan`** — PS3 `RPCS3` (*Railfan*).
+- **`switch-yamanote`** — Switch / Ryujinx / Eden (*Densha de Go!! Hashirou Yamanote Sen* dual-stick mode).
+- **`pc-trainsim`** — *OpenBVE*, *BVE Trainsim*, *JR East Train Simulator*, *Train Sim World*.
+
+### Flight Simulator Profiles (*Jet de GO!* PS1 Controller via PS1-to-USB Dongle)
+- **`jet-ps1`** — PS1 *Jet de Go! Let's Go By Airliner* (RetroArch `Beetle PSX` / `SwanStation`, DuckStation).
+- **`jet-ps2`** — PS2 *Jet de Go! 2* (PCSX2, RetroArch `LRPS2`).
+- **`jet-psp`** — PSP *Jet de Go! Pocket* (RetroArch / Standalone `PPSSPP`).
+- **`flight-sim`** — Universal Flight Simulator profile (*Pilotwings*, *Ace Combat*, *Sky Odyssey*, *Aerowings*, *After Burner*, *FlightGear*, *X-Plane*, *MSFS*).
+
+---
 
 ## Quick Start
 
-Verify dependencies, USB access, OpenJoystickDriver, and PCSX2:
+### 1. macOS
+1. Install dependencies:
+   ```bash
+   brew install python libusb
+   ```
+2. Install [OpenJoystickDriver](https://github.com/OpenJoystickDriver/OpenJoystickDriver/releases) into `/Applications`, install the `ojd` CLI (**Settings → Advanced → Install Command-Line Tool**), and enable the local endpoint:
+   ```bash
+   ojd access enable
+   ojd access grant --token densha --scope control
+   mkdir -p ~/.config/taito-shinkansen && chmod 700 ~/.config/taito-shinkansen
+   printf '%s\n' 'PASTE_TOKEN_HERE' > ~/.config/taito-shinkansen/ojd_token
+   chmod 600 ~/.config/taito-shinkansen/ojd_token
+   ```
+3. Double-click **`Start Shinkansen Bridge.command`** in Finder to open the Neo-Zen GUI (or run from Terminal):
+   ```bash
+   PYTHONPATH=src python3 -m densha_shinkansen gui
+   ```
+   *(Or use `menu` instead of `gui` for the terminal-only menu.)*
+4. Export/install RetroArch autoconfig & remap files:
+   ```bash
+   PYTHONPATH=src python3 -m densha_shinkansen retroarch-config --install
+   ```
+
+### 2. Linux
 ```bash
-PYTHONPATH=src python3 -m densha_shinkansen setup-check
+./scripts/install-linux.sh
+PYTHONPATH=src python3 -m densha_shinkansen gui
 ```
 
-Test live hardware input without OpenJoystickDriver:
+### 3. Windows
+1. Install Python 3.11+ and `vgamepad` (which installs ViGEmBus):
+   ```powershell
+   pip install vgamepad
+   ```
+2. Use [Zadig](https://zadig.akeo.ie/) to bind `TAITO_DENSYA_CON_T02` (`0ae4:0005`) to **WinUSB**, and place `libusb-1.0.dll` in `src\densha_shinkansen\` or `C:\Windows\System32\`.
+3. Run `scripts\Start-Taito-Controller.bat` (or `python -m densha_shinkansen gui`).
+
+### 4. Android (RetroArch)
+Two options (no root required):
+- **Direct USB OTG in Termux:**
+  1. In RetroArch Android, enable **Settings → Network → Network Gamepad** (port `55400`).
+  2. In Termux: `pkg install python libusb termux-api`
+  3. Run:
+     ```bash
+     ./scripts/termux-shinkansen.sh retroarch-ps1 127.0.0.1
+     ```
+- **LAN Bridge from macOS / Windows / Linux:**
+  Run on your computer pointing at your Android device's IP:
+  ```bash
+  PYTHONPATH=src python3 -m densha_shinkansen bridge --profile retroarch-ps1 --backend retroarch-udp --retroarch-host <ANDROID_IP> -v
+  ```
+
+---
+
+## Calibrating the *Jet de GO!* PS1-to-USB Dongle
+
+PS1-to-USB adapters map the *Jet de GO!* yoke and throttle lever to different HID axis indices (`x`, `y`, `z`, `rz`). Run the built-in calibration wizard once:
 ```bash
-PYTHONPATH=src python3 -m densha_shinkansen monitor --raw
+PYTHONPATH=src python3 -m densha_shinkansen calibrate-dongle
 ```
+This saves `~/.config/taito-shinkansen/jet_dongle.json` and works across macOS (`IOKit`), Linux (`evdev`), and Windows (`winmm`).
 
-Start the virtual gamepad bridge:
-```bash
-PYTHONPATH=src python3 -m densha_shinkansen bridge -v
-```
+---
 
-Or double-click **`Start Shinkansen Bridge.command`** in Finder to launch OpenJoystickDriver (if needed) and start `bridge -v` in Terminal automatically.
-
-## PCSX2 Configuration
-
-In **PCSX2 → Settings → Controllers → USB Port 1**:
-1. Set device type to **Train Controller** and subtype to **Shinkansen**.
-2. Enable **Axes Passthrough** (recommended; raw `0x12`–`0xFB` / `0x1C`–`0xFB` values also match PCSX2's internal `dct02_power()` / `dct02_brake()` tables if disabled).
-3. Bind controls while `bridge` is running:
-   - Leave **Brake at Release** while binding **Power** (move Power to `P13` → `RightTrigger`).
-   - Leave **Power at N** while binding **Brake** (move Brake to `EB` → `LeftTrigger`).
-   - Bind **D-Pad Up/Down/Left/Right** and **A / B / C / D / Select / Start** (the foot pedal triggers `C` / Horn by default; pass `--no-pedal-c` to disable).
-
-### Enabling LED Panel, 7-Segment Display & Handle Rumble (PINE)
-
-1. In **PCSX2 → Settings → Advanced**, enable **Enable PINE** (leave **PINE Slot** at `28011`).
-2. `bridge` automatically connects to PCSX2's PINE socket whenever a game is running and forwards the game's live `USBSHINC` output buffer directly to the controller.
-
-Currently verified game profiles:
-- **Densha de Go! Shinkansen: San'yō Shinkansen-hen** (`SLPM-65039`, v2.01)
-- **Densha de Go! Final** (`SLPM-65590`)
-- **Densha de Go! Professional 2** (`SLPM-65243`, v2.03)
-- **Densha de Go! Ryojō-hen** (`SLPM-65148`)
-
-You can test the physical display at any time with:
-```bash
-PYTHONPATH=src python3 -m densha_shinkansen led-test --rumble
-```
-
-## CLI Options
-
-- `monitor`: `--raw`, `--show-transitions`, `--all`, `--count N`, `--duration SECONDS`
-- `led-test`: `--rumble`, `--step-delay SECONDS`
-- `bridge`:
-  - `--axis-mode {triggers,sticks,combined-stick}` (default: `triggers`)
-  - `--persona {DualSenseCompatible,SDLCompatible,Generic,GameControllerCompatible}` (default: `DualSenseCompatible`)
-  - `--no-pedal-c` (do not map foot pedal to `C` / `East`)
-  - `--no-leds` / `--no-rumble`
-  - `--pine-slot SLOT` / `--pine-socket PATH` / `--pine-addr HEX_ADDR`
-  - `--debounce-ms MS` / `--bounce-ms MS` (optional brake notch dwell & oscillation suppression; defaults `0`)
-  - `--token TOKEN` / `--token-name NAME` / `--socket PATH`
-  - `-v, --verbose`
-- `setup-check`: checks `libusb`, `0ae4:0005`, OpenJoystickDriver, endpoint token, PCSX2, and PINE status
-
-## USB Protocol Notes (`0ae4:0005`)
-
-Input — 6-byte interrupt IN packets on endpoint `0x81`:
-- `byte[0]` (**Brake**): `0x1C` (Release), `0x38` (B1), `0x54` (B2), `0x70` (B3), `0x8B` (B4), `0xA7` (B5), `0xC3` (B6), `0xDF` (B7), `0xFB` (EB), `0xFF` (between-notch transition)
-- `byte[1]` (**Power**): `0x12` (N), `0x24` (P1) … `0xFB` (P13), `0xFF` (between-notch transition)
-- `byte[2]` (**Pedal**): `0xFF` released, `0x00` pressed
-- `byte[3]` (**D-Pad hat**): `0`–`7` directions, `8` neutral
-- `byte[4]` (**Buttons**): `0x08` A, `0x04` B, `0x02` C, `0x01` D, `0x10` Select, `0x20` Start
-
-Output — 8-byte vendor control transfer (`bmRequestType=0x40, bRequest=0x09, wValue=0x0301, wIndex=0x0000`):
-- `byte[0..1]`: Left / Right handle rumble (`0x00` off, `0x01` on)
-- `byte[2]`: Door lamp (`0x80` on) | Limit approach LEDs (`0x00`–`0x0A`)
-- `byte[3]`: Speed gauge bar (`0x00`–`0x16`, 22 LEDs)
-- `byte[4..5]`: Speedometer (`0x0000`–`0x0999`, little-endian BCD 8421)
-- `byte[6..7]`: ATC limit (`0x0000`–`0x0999`, little-endian BCD 8421)
-
-## Development
+## Development & Tests
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
