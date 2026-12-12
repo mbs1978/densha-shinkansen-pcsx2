@@ -15,5 +15,5 @@ if ! id -nG "$USER" | grep -qw input; then
   echo "Added $USER to the 'input' group (re-login required if /dev/uinput permission fails)."
 fi
 
-echo "Done! Launch with:"
-echo "  PYTHONPATH=\"$PROJECT_DIR/src\" python3 -m densha_shinkansen menu"
+echo "Done! Launch Taito Controller Adapter GUI with:"
+echo "  PYTHONPATH=\"$PROJECT_DIR/src\" python3 -m densha_shinkansen gui"

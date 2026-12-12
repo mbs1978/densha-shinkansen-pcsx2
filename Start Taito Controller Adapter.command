@@ -47,7 +47,7 @@ if ! pgrep -x OpenJoystickDriver >/dev/null 2>&1; then
   done
 fi
 
-echo "Starting Taito Simulator Controllers Neo-Zen GUI..."
+echo "Starting Taito Controller Adapter Neo-Zen GUI..."
 echo "Keep this window open while playing. Press Ctrl+C to stop."
 echo ""
 

@@ -178,7 +178,7 @@ class GuiServerTests(unittest.TestCase):
                     status, html_bytes = self._request(port, "GET", "/")
                     self.assertEqual(status, 200)
                     html = html_bytes.decode("utf-8")
-                    self.assertIn("Taito Cab Studio", html)
+                    self.assertIn("Taito Controller Adapter", html)
                     self.assertIn("manifest.webmanifest", html)
                     self.assertIn("Cockpit View", html)
                     self.assertIn("connectionCard", html)

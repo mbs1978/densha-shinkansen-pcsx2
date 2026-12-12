@@ -982,7 +982,7 @@ def cmd_retroarch_config(args: argparse.Namespace) -> int:
     print("  - For PS1 Shinkansen LEDs in RetroArch: enable Settings -> Network -> Network Commands (port 55355)")
     print("    and run Densha de Go! 1/2/Pro/Nagoya or Kisha de Go! under Beetle PSX (or SwanStation with Achievements ON).")
     print("  - For Android (unrooted) or LAN play: in RetroArch enable Settings -> Network -> Network Gamepad (port 55400)")
-    print("    and run: taito-sim-controllers bridge --profile retroarch-ps1 --backend retroarch-udp --retroarch-host <IP>")
+    print("    and run: taito-controller-adapter bridge --profile retroarch-ps1 --backend retroarch-udp --retroarch-host <IP>")
     return 0
 
 
@@ -1106,7 +1106,7 @@ def cmd_menu(args: argparse.Namespace) -> int:
 
     while True:
         print("\n============================================================")
-        print("  Taito Simulator Controllers Bridge")
+        print("  Taito Controller Adapter")
         print(f"  Platform: {sys.platform} | Default Backend: {detect_default_backend()}")
         print(f"  Last Profile: {last_id}")
         print("============================================================")
@@ -1339,8 +1339,8 @@ def _add_common_bridge_args(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="taito-sim-controllers",
-        description="Taito Simulator Controllers: cross-platform Shinkansen & Jet de Go! bridge for PCSX2, RetroArch, and simulators",
+        prog="taito-controller-adapter",
+        description="Taito Controller Adapter: cross-platform Shinkansen & Jet de Go! bridge for PCSX2, RetroArch, and simulators",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

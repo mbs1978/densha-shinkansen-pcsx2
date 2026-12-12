@@ -1,6 +1,6 @@
-# Taito Simulator Controllers
+# Taito Controller Adapter
 
-Cross-platform driver, virtual gamepad bridge, RetroArch integration, and telemetry sync for:
+Cross-platform driver, Neo-Zen GUI, virtual gamepad bridge, RetroArch integration, and telemetry sync for:
 1. **Taito *Densha de GO!* Shinkansen Controller (`TCPP-20011`, USB `0ae4:0005`)** — across **PCSX2**, **RetroArch**, and **every console/arcade/PC train simulator system**.
 2. **Taito *Jet de GO!* PS1 Controller (`TCPP-20005` via PS1-to-USB Dongle)** — for the ***Jet de GO!* series** (PS1, PS2, PSP) and **flight simulator games** across RetroArch, PCSX2, PPSSPP, Dolphin, and PC/Mac flight sims.
 
@@ -16,7 +16,7 @@ Launch the zero-dependency Neo-Zen GUI dashboard (dark frosted glass UI with sof
 PYTHONPATH=src python3 -m densha_shinkansen gui
 ```
 
-- **Windows / macOS / Linux:** Double-click `Start Shinkansen Bridge.command` (macOS) or `scripts\Start-Taito-Controller.bat` (Windows), or run `gui` in terminal to open `http://127.0.0.1:8765`.
+- **Windows / macOS / Linux:** Double-click `Start Taito Controller Adapter.command` (macOS) or `scripts\Start-Taito-Controller-Adapter.bat` (Windows), or run `gui` in terminal to open `http://127.0.0.1:8765`.
 - **Android:** Run inside Termux with USB OTG (`./scripts/termux-shinkansen.sh gui`) and open `http://127.0.0.1:8765` in Chrome/Android browser (or install as PWA).
 - **iPadOS & iOS:** Apple blocks direct non-MFi USB device claims (`0ae4:0005`) on iOS/iPadOS. Connect the controller to your Mac/PC/Linux/Android host, then open the printed LAN URL (`http://<HOST_IP>:8765`) in Safari on iPad/iPhone and tap **Share → Add to Home Screen** for a full-screen Neo-Zen companion dashboard and profile switcher (also works with RetroArch iOS via **Network Gamepad** UDP `55400`).
 - **Tailscale (View from Another Machine Anywhere):** Because the GUI server binds to `0.0.0.0:8765` (or use `--gui-host tailscale` to bind only to your Tailscale IPv4), any machine on your Tailscale tailnet (Windows, macOS, Linux, Android, iPadOS, iOS) can open the **Tailscale IP** (`http://100.x.y.z:8765`) or **MagicDNS URL** (`http://<machine>.ts.net:8765`) printed on startup:
@@ -42,7 +42,7 @@ PYTHONPATH=src python3 -m densha_shinkansen gui
 
 ## Supported Systems & Profiles
 
-Run `PYTHONPATH=src python3 -m densha_shinkansen profiles` or use the interactive launcher menu (`Start Shinkansen Bridge.command` on macOS).
+Run `PYTHONPATH=src python3 -m densha_shinkansen profiles` or use the launcher (`Start Taito Controller Adapter.command` on macOS).
 
 ### Train Simulator Profiles (Shinkansen `0ae4:0005`)
 - **`pcsx2-shinkansen`** *(default)* — PS2 PCSX2 **Train Controller → Shinkansen** (`N..P13`, `Release..B7..EB`) + **PINE** 7-segment speedometer, ATC limit, 22-LED speed bar, 10-LED limit approach bar, door lamp, and left/right handle rumble.
@@ -84,7 +84,7 @@ Run `PYTHONPATH=src python3 -m densha_shinkansen profiles` or use the interactiv
    printf '%s\n' 'PASTE_TOKEN_HERE' > ~/.config/taito-shinkansen/ojd_token
    chmod 600 ~/.config/taito-shinkansen/ojd_token
    ```
-3. Double-click **`Start Shinkansen Bridge.command`** in Finder to open the Neo-Zen GUI (or run from Terminal):
+3. Double-click **`Start Taito Controller Adapter.command`** in Finder to open the Neo-Zen GUI (or run from Terminal):
    ```bash
    PYTHONPATH=src python3 -m densha_shinkansen gui
    ```
@@ -106,7 +106,7 @@ PYTHONPATH=src python3 -m densha_shinkansen gui
    pip install vgamepad
    ```
 2. Use [Zadig](https://zadig.akeo.ie/) to bind `TAITO_DENSYA_CON_T02` (`0ae4:0005`) to **WinUSB**, and place `libusb-1.0.dll` in `src\densha_shinkansen\` or `C:\Windows\System32\`.
-3. Run `scripts\Start-Taito-Controller.bat` (or `python -m densha_shinkansen gui`).
+3. Run `scripts\Start-Taito-Controller-Adapter.bat` (or `python -m densha_shinkansen gui`).
 
 ### 4. Android (RetroArch)
 Two options (no root required):
