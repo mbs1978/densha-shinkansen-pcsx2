@@ -18,6 +18,7 @@ from .dongle_reader import (
     load_jet_calibration,
     run_interactive_calibration,
 )
+from .emulator_detect import detect_active_emulator_and_game
 from .gamepad_backend import (
     create_virtual_gamepad,
     detect_default_backend,
@@ -43,6 +44,7 @@ from .pine_client import (
 from .profiles import (
     ALL_PROFILES,
     ControllerProfile,
+    GAME_CATALOG_MAP,
     JET_PROFILES,
     TRAIN_PROFILES,
     build_jet_snapshot,
@@ -887,8 +889,32 @@ def cmd_bridge(
     on_event: Callable[[dict[str, object]], None] | None = None,
 ) -> int:
     """Bridge the Taito Shinkansen or Jet de Go! controller to the selected system profile."""
+    raw_prof = str(getattr(args, "profile", "pcsx2-shinkansen")).strip().lower()
     try:
-        profile = resolve_profile(args.profile)
+        if raw_prof == "auto":
+            detected = detect_active_emulator_and_game(
+                controller=getattr(args, "controller", "auto"),
+                pine_slot=getattr(args, "pine_slot", PINE_DEFAULT_SLOT),
+                pine_socket=getattr(args, "pine_socket", None),
+                retroarch_cmd_host=getattr(args, "retroarch_cmd_host", DEFAULT_RETROARCH_CMD_HOST),
+                retroarch_cmd_port=getattr(args, "retroarch_cmd_port", DEFAULT_RETROARCH_CMD_PORT),
+            )
+            matched_id = detected.get("matched_profile_id")
+            if isinstance(matched_id, str) and matched_id:
+                profile = resolve_profile(matched_id)
+                print(
+                    f"[AUTO] Detected {detected.get('emulator') or 'emulator'}"
+                    + (f" ({detected.get('game_title')})" if detected.get("game_title") else "")
+                    + f" -> {profile.id}",
+                    flush=True,
+                )
+            else:
+                profile = resolve_profile(_load_last_profile())
+                print(f"[AUTO] No active emulator detected; using last profile {profile.id!r}.", flush=True)
+        elif raw_prof in GAME_CATALOG_MAP:
+            profile = resolve_profile(GAME_CATALOG_MAP[raw_prof].profile_id)
+        else:
+            profile = resolve_profile(raw_prof)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         if on_event is not None:
@@ -1261,7 +1287,11 @@ def replace_bridge_args(base: argparse.Namespace, **overrides: object) -> argpar
 
 
 def _add_common_bridge_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--profile", default="pcsx2-shinkansen", help="Target system/game profile (see `profiles`)")
+    parser.add_argument(
+        "--profile",
+        default="pcsx2-shinkansen",
+        help="Target system/game profile, game ID, or 'auto' (see `profiles`)",
+    )
     parser.add_argument(
         "--controller",
         default="auto",

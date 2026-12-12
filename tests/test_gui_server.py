@@ -197,6 +197,10 @@ class GuiServerTests(unittest.TestCase):
                         "unitBar",
                         "btnLampTest",
                         "btnProbeHwBits",
+                        "gameSelect",
+                        "btnAutoDetect",
+                        "chkAutoFollow",
+                        "emuPill",
                     ):
                         self.assertIn(lid, html)
 
@@ -279,8 +283,35 @@ class GuiServerTests(unittest.TestCase):
                     self.assertIn("tailscale", meta)
                     self.assertIn("host_options", meta)
                     self.assertIn("retroarch_options", meta)
+                    self.assertGreaterEqual(len(meta["games"]), 20)
                     self.assertGreaterEqual(len(meta["all_profiles"]), 18)
                     self.assertTrue(any(f":{port}" in u for u in meta["urls"]))
+
+                    with mock.patch(
+                        "densha_shinkansen.gui_server.detect_active_emulator_and_game",
+                        return_value={
+                            "detected": True,
+                            "emulator": "PCSX2",
+                            "source": "PCSX2 PINE",
+                            "confidence": "ipc",
+                            "running_emulators": ["PCSX2"],
+                            "game_id": "SLPM-65590",
+                            "game_title": "Densha de Go! Final",
+                            "matched_game_id": "ps2-final",
+                            "matched_game_title": "Densha de Go! Final",
+                            "matched_profile_id": "pcsx2-shinkansen",
+                            "matched_profile_name": "PS2 PCSX2 (Shinkansen Native + PINE LEDs)",
+                            "matched_controller": "shinkansen",
+                            "leds_supported": True,
+                            "notes": "Native Shinkansen",
+                        },
+                    ):
+                        status, det_bytes = self._request(port, "GET", "/api/detect?controller=auto")
+                        self.assertEqual(status, 200)
+                        det_payload = json.loads(det_bytes.decode("utf-8"))
+                        self.assertTrue(det_payload["ok"])
+                        self.assertEqual(det_payload["detection"]["matched_game_id"], "ps2-final")
+                        self.assertEqual(det_payload["state"]["detection"]["emulator"], "PCSX2")
 
                     status, save_bytes = self._request(
                         port,

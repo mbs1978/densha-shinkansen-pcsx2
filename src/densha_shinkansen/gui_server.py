@@ -20,9 +20,17 @@ import threading
 import time
 import webbrowser
 
+from .emulator_detect import detect_active_emulator_and_game
 from .gamepad_backend import detect_default_backend, is_android
-from .pine_client import read_pcsx2_pine_setting, resolve_pine_socket_path
-from .profiles import ALL_PROFILES, JET_PROFILES, TRAIN_PROFILES, resolve_profile
+from .pine_client import PINE_DEFAULT_SLOT, read_pcsx2_pine_setting, resolve_pine_socket_path
+from .profiles import (
+    ALL_PROFILES,
+    GAME_CATALOG,
+    GAME_CATALOG_MAP,
+    JET_PROFILES,
+    TRAIN_PROFILES,
+    resolve_profile,
+)
 from .retroarch_config import default_retroarch_home, generate_retroarch_files, inspect_retroarch_setup
 
 DEFAULT_GUI_HOST = "0.0.0.0"
@@ -213,6 +221,20 @@ def _profile_to_dict(p) -> dict[str, object]:
     }
 
 
+def _game_to_dict(g) -> dict[str, object]:
+    return {
+        "id": g.id,
+        "title": g.title,
+        "system": g.system,
+        "emulator": g.emulator,
+        "profile_id": g.profile_id,
+        "controller": g.controller,
+        "leds_supported": g.leds_supported,
+        "serials": list(g.serials),
+        "notes": g.notes,
+    }
+
+
 def compute_panel_indicators(state: dict[str, object], *, lamp_test: bool = False) -> dict[str, object]:
     """Compute the 8 Shinkansen lower indicator lamps and 16-car unit bar states."""
     running = bool(state.get("running"))
@@ -334,9 +356,27 @@ class BridgeController:
             "controller": default_prof.controller,
             "profile_id": default_prof.id,
             "profile_name": default_prof.name,
+            "game_id": "",
+            "auto_follow": False,
             "backend": getattr(self._base_args, "backend", "auto"),
             "backend_desc": "",
             "error": "",
+            "detection": {
+                "detected": False,
+                "emulator": "",
+                "source": "",
+                "confidence": "none",
+                "running_emulators": [],
+                "game_id": "",
+                "game_title": "",
+                "matched_game_id": None,
+                "matched_game_title": None,
+                "matched_profile_id": None,
+                "matched_profile_name": None,
+                "matched_controller": None,
+                "leds_supported": False,
+                "notes": "Scanning for active emulator...",
+            },
             "game": {"source": "", "serial": "", "title": ""},
             "leds": {
                 "speedometer": 0,
@@ -463,16 +503,64 @@ class BridgeController:
         self._broadcast({"type": "snapshot", "state": snap})
         return snap
 
+    def detect_now(
+        self,
+        *,
+        controller: str | None = None,
+        retroarch_cmd_host: str | None = None,
+        pine_socket: str | None = None,
+    ) -> dict[str, object]:
+        ctrl = controller or "auto"
+        cmd_host = retroarch_cmd_host or getattr(self._base_args, "retroarch_cmd_host", "127.0.0.1")
+        cmd_port = int(getattr(self._base_args, "retroarch_cmd_port", 55355))
+        pine_slot = int(getattr(self._base_args, "pine_slot", PINE_DEFAULT_SLOT))
+        p_sock = pine_socket if pine_socket is not None else getattr(self._base_args, "pine_socket", None)
+        detected = detect_active_emulator_and_game(
+            controller=ctrl,
+            pine_slot=pine_slot,
+            pine_socket=p_sock,
+            retroarch_cmd_host=str(cmd_host),
+            retroarch_cmd_port=cmd_port,
+        )
+        with self._lock:
+            changed = self._state.get("detection") != detected
+            self._state["detection"] = detected
+            snap = json.loads(json.dumps(self._state)) if changed else None
+        if snap is not None:
+            self._broadcast({"type": "snapshot", "state": snap})
+        return detected
+
     def start_bridge(self, params: dict[str, object]) -> dict[str, object]:
         from .cli import cmd_bridge, replace_bridge_args
 
         self.stop_bridge()
 
-        profile_id = str(params.get("profile_id") or self._state["profile_id"])
-        profile = resolve_profile(profile_id)
         controller_sel = str(params.get("controller") or "auto")
         if controller_sel not in ("auto", "shinkansen", "jet"):
             controller_sel = "auto"
+
+        auto_follow = bool(params.get("auto_follow", False))
+        raw_game_id = str(params.get("game_id") or "").strip().lower()
+        raw_profile_id = str(params.get("profile_id") or self._state["profile_id"]).strip().lower()
+
+        if raw_game_id in GAME_CATALOG_MAP and raw_profile_id in ("", "auto"):
+            raw_profile_id = GAME_CATALOG_MAP[raw_game_id].profile_id
+
+        if raw_profile_id == "auto" or raw_game_id == "__auto__":
+            auto_follow = True
+            det = self.detect_now(
+                controller=controller_sel,
+                retroarch_cmd_host=str(params.get("retroarch_cmd_host") or "127.0.0.1"),
+            )
+            matched_prof = det.get("matched_profile_id")
+            if isinstance(matched_prof, str) and matched_prof:
+                raw_profile_id = matched_prof
+            else:
+                raw_profile_id = str(self._state["profile_id"] or "pcsx2-shinkansen")
+            if isinstance(det.get("matched_game_id"), str):
+                raw_game_id = str(det["matched_game_id"])
+
+        profile = resolve_profile(raw_profile_id)
         backend = str(params.get("backend") or "auto")
         if backend not in ("auto", "ojd", "uinput", "vigem", "retroarch-udp"):
             backend = "auto"
@@ -507,8 +595,11 @@ class BridgeController:
             self._state["controller"] = active_controller
             self._state["profile_id"] = profile.id
             self._state["profile_name"] = profile.name
+            self._state["game_id"] = raw_game_id if raw_game_id in GAME_CATALOG_MAP else ""
+            self._state["auto_follow"] = auto_follow
             self._state["backend"] = backend
             self._state["error"] = ""
+            self._state["panel"] = compute_panel_indicators(self._state)
             snap = json.loads(json.dumps(self._state))
         self._broadcast({"type": "snapshot", "state": snap})
 
@@ -522,10 +613,33 @@ class BridgeController:
                 final_snap = json.loads(json.dumps(self._state))
             self._broadcast({"type": "snapshot", "state": final_snap})
 
+        def _auto_follow_loop() -> None:
+            while not stop_ev.wait(2.5):
+                det = self.detect_now(
+                    controller=controller_sel,
+                    retroarch_cmd_host=str(overrides["retroarch_cmd_host"]),
+                )
+                if det.get("confidence") not in ("ipc", "retroarch_udp"):
+                    continue
+                new_prof = det.get("matched_profile_id")
+                if not isinstance(new_prof, str) or not new_prof or new_prof == profile.id:
+                    continue
+                with self._lock:
+                    if self._stop_event is not stop_ev or not self._state.get("running"):
+                        return
+                next_params = dict(params)
+                next_params["profile_id"] = new_prof
+                next_params["game_id"] = det.get("matched_game_id") or ""
+                next_params["auto_follow"] = True
+                threading.Thread(target=self.start_bridge, args=(next_params,), daemon=True).start()
+                return
+
         thread = threading.Thread(target=_worker, daemon=True)
         with self._lock:
             self._thread = thread
         thread.start()
+        if auto_follow:
+            threading.Thread(target=_auto_follow_loop, daemon=True).start()
         return snap
 
     def run_led_test(self, *, probe_all: bool = False) -> dict[str, object]:
@@ -726,6 +840,7 @@ class BridgeController:
             "read_only": self._read_only,
             "default_backend": detect_default_backend(),
             **conn,
+            "games": [_game_to_dict(g) for g in GAME_CATALOG],
             "train_profiles": [_profile_to_dict(p) for p in TRAIN_PROFILES],
             "jet_profiles": [_profile_to_dict(p) for p in JET_PROFILES],
             "all_profiles": [_profile_to_dict(p) for p in ALL_PROFILES],
@@ -1593,6 +1708,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
       </div>
       <div class="status-strip">
         <span class="pill" id="bridgePill">Bridge Idle</span>
+        <span class="pill" id="emuPill">Emulator: Scanning</span>
         <span class="pill" id="backendPill">Backend: auto</span>
         <span class="pill" id="pinePill">PCSX2 PINE: —</span>
         <span class="pill" id="tailscalePill">Tailscale: Checking</span>
@@ -1735,9 +1851,23 @@ _INDEX_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
 
+        <div class="profile-meta" id="detectBanner" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
+          <div id="detectSummary">Scanning for running emulator or game...</div>
+          <button class="btn sm" id="btnAutoDetect" type="button">Detect Running Game</button>
+        </div>
+
         <div>
-          <label class="field-label" for="profileSelect">Game / Emulator Profile</label>
+          <label class="field-label" for="gameSelect">Select By Game Title</label>
+          <select id="gameSelect"></select>
+        </div>
+
+        <div>
+          <label class="field-label" for="profileSelect">Emulator / Mapping Profile</label>
           <select id="profileSelect"></select>
+        </div>
+
+        <div class="toggles" style="margin-top:-4px">
+          <label><input type="checkbox" id="chkAutoFollow" checked /> Auto-Detect &amp; Follow Running Emulator / Game</label>
         </div>
 
         <div class="profile-meta" id="profileMeta">Loading profiles...</div>
@@ -1894,6 +2024,44 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     let META = null;
     let selectedController = "auto";
 
+    function renderGameOptions(currentGameId) {
+      if (!META) return;
+      const sel = $("gameSelect");
+      const allGames = META.games || [];
+      const filtered = allGames.filter((g) => selectedController === "auto" || g.controller === selectedController);
+      const ledTrains = filtered.filter((g) => g.controller === "shinkansen" && g.leds_supported);
+      const otherTrains = filtered.filter((g) => g.controller === "shinkansen" && !g.leds_supported);
+      const flights = filtered.filter((g) => g.controller === "jet");
+
+      let html = `<option value="__auto__">Auto-Detect Running Game / Emulator</option>`;
+      if (ledTrains.length) {
+        html += `<optgroup label="Train Titles — Live Controller LEDs Supported">${ledTrains.map((g) => `<option value="${g.id}">${g.title} (${g.system} · ${g.emulator})</option>`).join("")}</optgroup>`;
+      }
+      if (otherTrains.length) {
+        html += `<optgroup label="Train Titles — Controls Only (No Hardware LEDs)">${otherTrains.map((g) => `<option value="${g.id}">${g.title} (${g.system})</option>`).join("")}</optgroup>`;
+      }
+      if (flights.length) {
+        html += `<optgroup label="Jet de Go! &amp; Flight Titles">${flights.map((g) => `<option value="${g.id}">${g.title} (${g.system})</option>`).join("")}</optgroup>`;
+      }
+      html += `<option value="__custom__">Custom / Manual Profile Selection</option>`;
+      sel.innerHTML = html;
+      if (currentGameId && [...sel.options].some((o) => o.value === currentGameId)) {
+        sel.value = currentGameId;
+      } else {
+        sel.value = "__custom__";
+      }
+    }
+
+    function syncGameFromProfile(profileId) {
+      if (!META) return;
+      const gSel = $("gameSelect");
+      if (gSel.value === "__auto__" && profileId === "auto") return;
+      const currentGame = (META.games || []).find((g) => g.id === gSel.value);
+      if (currentGame && currentGame.profile_id === profileId) return;
+      const firstMatch = (META.games || []).find((g) => g.profile_id === profileId && (selectedController === "auto" || g.controller === selectedController));
+      gSel.value = firstMatch ? firstMatch.id : "__custom__";
+    }
+
     function renderProfileOptions(currentId) {
       if (!META) return;
       const sel = $("profileSelect");
@@ -1901,22 +2069,68 @@ _INDEX_HTML = r"""<!DOCTYPE html>
         { label: "Train Simulators (Shinkansen TCPP-20011)", items: META.train_profiles },
         { label: "Flight Simulators (Jet de Go! TCPP-20005)", items: META.jet_profiles },
       ];
-      sel.innerHTML = groups
+      sel.innerHTML = `<option value="auto">Auto-Detect from Running Emulator / Game [auto]</option>` + groups
         .filter((g) => selectedController === "auto" || (selectedController === "shinkansen" && g.items[0].controller === "shinkansen") || (selectedController === "jet" && g.items[0].controller === "jet"))
         .map((g) => `<optgroup label="${g.label}">${g.items.map((p) => `<option value="${p.id}">${p.name} [${p.id}]</option>`).join("")}</optgroup>`)
         .join("");
       if ([...sel.options].some((o) => o.value === currentId)) {
         sel.value = currentId;
       }
+      syncGameFromProfile(sel.value);
       updateProfileMeta();
     }
 
     function updateProfileMeta() {
       if (!META) return;
+      const gSel = $("gameSelect");
+      const gEntry = (META.games || []).find((x) => x.id === gSel.value);
       const id = $("profileSelect").value;
+      if (id === "auto") {
+        $("profileMeta").innerHTML = `<strong>Auto-Detect Mode</strong> · Probes PCSX2 PINE, RetroArch UDP 55355, DuckStation, Dolphin, PPSSPP, RPCS3 &amp; Ryujinx automatically.`;
+        return;
+      }
       const p = META.all_profiles.find((x) => x.id === id);
       if (!p) return;
-      $("profileMeta").innerHTML = `<strong>${p.system}</strong> · ${p.emulators}<br/><span>${p.games}</span><br/><span style="color:var(--accent)">${p.notes}</span>`;
+      const ledBadge = (gEntry ? gEntry.leds_supported : (p.enable_pine || p.enable_retroarch_leds))
+        ? `<span style="color:var(--accent)">● Hardware LEDs Supported</span>`
+        : `<span style="color:var(--muted)">○ Controls Only (No Hardware LEDs)</span>`;
+      const titleLine = gEntry ? `<strong>${gEntry.title}</strong> · ${ledBadge}<br/>` : `${ledBadge}<br/>`;
+      const noteText = gEntry && gEntry.notes ? gEntry.notes : p.notes;
+      $("profileMeta").innerHTML = `${titleLine}<strong>${p.system}</strong> · ${p.emulators}<br/><span style="color:var(--accent)">${noteText}</span>`;
+    }
+
+    let LAST_DETECT_KEY = "";
+
+    function applyDetectionBanner(det, running, forceSync = false) {
+      if (!det) return;
+      const emuPill = $("emuPill");
+      if (det.detected) {
+        emuPill.textContent = `Emulator: ${det.emulator}`;
+        emuPill.className = "pill on";
+        const gLabel = det.matched_game_title || det.game_title || det.matched_profile_id || "Ready";
+        const ledTag = det.leds_supported ? "HW LEDs ON" : "Controls Only";
+        $("detectSummary").innerHTML = `<strong>${det.emulator}</strong> (${det.source}) · ${gLabel}<br/><span style="color:var(--accent)">${ledTag}</span> · Profile: <code>${det.matched_profile_id || "—"}</code>`;
+        const detKey = `${det.emulator}|${det.game_id}|${det.matched_profile_id}`;
+        const changed = detKey !== LAST_DETECT_KEY;
+        LAST_DETECT_KEY = detKey;
+        if ((forceSync || changed) && $("chkAutoFollow") && $("chkAutoFollow").checked && !running && det.matched_profile_id) {
+          const pSel = $("profileSelect");
+          if ([...pSel.options].some((o) => o.value === det.matched_profile_id) && pSel.value !== "auto") {
+            pSel.value = det.matched_profile_id;
+          }
+          if (det.matched_game_id && [...$("gameSelect").options].some((o) => o.value === det.matched_game_id)) {
+            $("gameSelect").value = det.matched_game_id;
+          } else if (det.matched_profile_id) {
+            syncGameFromProfile(det.matched_profile_id);
+          }
+          updateProfileMeta();
+        }
+      } else {
+        LAST_DETECT_KEY = "";
+        emuPill.textContent = "Emulator: None";
+        emuPill.className = "pill";
+        $("detectSummary").textContent = det.notes || "No emulator detected running.";
+      }
     }
 
     function updateUI(st) {
@@ -1929,6 +2143,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
       $("bridgePill").textContent = running ? "Bridge Active" : "Bridge Idle";
       $("bridgePill").className = running ? "pill on" : (st.error ? "pill warn" : "pill");
       $("backendPill").textContent = st.backend_desc ? st.backend_desc : `Backend: ${st.backend}`;
+      if (st.detection) applyDetectionBanner(st.detection, running);
       $("controllerPill").textContent = isJet ? "Jet de Go! TCPP-20005" : "Shinkansen TCPP-20011";
       $("btnStart").disabled = false;
       $("btnStart").textContent = running ? "Restart / Apply" : "Start Bridge";
@@ -2255,9 +2470,23 @@ _INDEX_HTML = r"""<!DOCTYPE html>
       }
 
       selectedController = "auto";
+      renderGameOptions(data.state.game_id || "");
       renderProfileOptions(data.state.profile_id);
       applyConnectionMeta(META);
       updateUI(data.state);
+
+      async function runDetect(silent = false) {
+        if (!silent) $("detectSummary").textContent = "Probing PCSX2, RetroArch & emulator processes...";
+        try {
+          const res = await api(`/api/detect?controller=${encodeURIComponent(selectedController)}`);
+          if (res && res.detection) applyDetectionBanner(res.detection, Boolean(res.state && res.state.running), !silent);
+        } catch (_err) {}
+      }
+      $("btnAutoDetect").addEventListener("click", () => runDetect(false));
+      runDetect(true);
+      setInterval(() => {
+        if ($("chkAutoFollow").checked) runDetect(true);
+      }, 3000);
 
       $("retroarchPreset").addEventListener("change", (e) => {
         if (e.target.value && e.target.value !== "__custom__") {
@@ -2310,15 +2539,35 @@ _INDEX_HTML = r"""<!DOCTYPE html>
           document.querySelectorAll("#controllerTabs .seg-tab").forEach((b) => b.classList.remove("active"));
           btn.classList.add("active");
           selectedController = btn.dataset.ctrl;
+          renderGameOptions($("gameSelect").value);
           renderProfileOptions($("profileSelect").value);
         });
       });
 
-      $("profileSelect").addEventListener("change", updateProfileMeta);
+      $("gameSelect").addEventListener("change", () => {
+        const gid = $("gameSelect").value;
+        if (gid === "__auto__") {
+          $("profileSelect").value = "auto";
+          runDetect(false);
+        } else {
+          const g = (META.games || []).find((x) => x.id === gid);
+          if (g && [...$("profileSelect").options].some((o) => o.value === g.profile_id)) {
+            $("profileSelect").value = g.profile_id;
+          }
+        }
+        updateProfileMeta();
+      });
+
+      $("profileSelect").addEventListener("change", () => {
+        syncGameFromProfile($("profileSelect").value);
+        updateProfileMeta();
+      });
 
       $("btnStart").addEventListener("click", async () => {
         const res = await api("/api/start", {
           profile_id: $("profileSelect").value,
+          game_id: $("gameSelect").value,
+          auto_follow: $("chkAutoFollow").checked,
           controller: selectedController,
           backend: $("backendSelect").value,
           retroarch_host: $("retroarchHost").value.trim() || "127.0.0.1",
@@ -2434,6 +2683,14 @@ def make_gui_handler(controller: BridgeController, port: int):
                 actual_port = port or int(self.server.server_address[1])
                 self._send_json(HTTPStatus.OK, controller.connection_summary(actual_port))
                 return
+            if path == "/api/detect":
+                from urllib.parse import parse_qs
+
+                qs = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                ctrl = (qs.get("controller") or ["auto"])[0]
+                det = controller.detect_now(controller=ctrl)
+                self._send_json(HTTPStatus.OK, {"ok": True, "detection": det, "state": controller.snapshot()})
+                return
             if path == "/api/setup-check":
                 self._send_json(HTTPStatus.OK, controller.run_setup_check())
                 return
@@ -2509,6 +2766,13 @@ def make_gui_handler(controller: BridgeController, port: int):
                         str(body.get("url") or ""),
                     )
                     self._send_json(HTTPStatus.OK, {"ok": True, "connection": controller.connection_summary(actual_port)})
+                    return
+                if path == "/api/detect":
+                    det = controller.detect_now(
+                        controller=str(body.get("controller") or "auto"),
+                        retroarch_cmd_host=body.get("retroarch_cmd_host"),  # type: ignore[arg-type]
+                    )
+                    self._send_json(HTTPStatus.OK, {"ok": True, "detection": det, "state": controller.snapshot()})
                     return
                 if path == "/api/setup-check":
                     self._send_json(HTTPStatus.OK, controller.run_setup_check())

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from .protocol import (
     BUTTON_TO_OJD,
@@ -405,6 +406,436 @@ PROFILE_ALIASES: dict[str, str] = {
     "jet-pocket": "jet-psp",
     "flight": "flight-sim",
 }
+
+
+@dataclass(frozen=True, slots=True)
+class GameCatalogEntry:
+    """Selectable game title mapping directly to the best controller profile and LED support."""
+
+    id: str
+    title: str
+    system: str
+    emulator: str
+    profile_id: str
+    controller: str
+    leds_supported: bool = False
+    serials: tuple[str, ...] = ()
+    keywords: tuple[str, ...] = ()
+    notes: str = ""
+
+
+_GAME_NORM_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _norm_game_text(text: str) -> str:
+    return _GAME_NORM_RE.sub("", text.strip().lower())
+
+
+# Ordered from most specific titles/serials to broader series fallbacks so live matching picks accurately.
+GAME_CATALOG: tuple[GameCatalogEntry, ...] = (
+    # --- PS2 PCSX2 (Full PINE Hardware LEDs) ---
+    GameCatalogEntry(
+        id="ps2-shinkansen",
+        title="Densha de Go! Shinkansen: San'you Shinkansen-hen",
+        system="PlayStation 2",
+        emulator="PCSX2",
+        profile_id="pcsx2-shinkansen",
+        controller="shinkansen",
+        leds_supported=True,
+        serials=("SLPM-65039",),
+        keywords=("san'you shinkansen", "sanyou shinkansen", "sanyo shinkansen", "go! shinkansen", "go shinkansen"),
+        notes="Native Shinkansen controller + full PINE 7-segment, bars, door lamp, and rumble.",
+    ),
+    GameCatalogEntry(
+        id="ps2-final",
+        title="Densha de Go! Final",
+        system="PlayStation 2",
+        emulator="PCSX2",
+        profile_id="pcsx2-shinkansen",
+        controller="shinkansen",
+        leds_supported=True,
+        serials=("SLPM-65590",),
+        keywords=("final",),
+        notes="Native Shinkansen controller + full PINE LEDs & rumble.",
+    ),
+    GameCatalogEntry(
+        id="ps2-pro2",
+        title="Densha de Go! Professional 2",
+        system="PlayStation 2",
+        emulator="PCSX2",
+        profile_id="pcsx2-shinkansen",
+        controller="shinkansen",
+        leds_supported=True,
+        serials=("SLPM-65243",),
+        keywords=("professional 2", "pro 2", "pro2"),
+        notes="Native Shinkansen controller + full PINE LEDs & rumble.",
+    ),
+    GameCatalogEntry(
+        id="ps2-ryojou",
+        title="Densha de Go! Ryojou-hen",
+        system="PlayStation 2",
+        emulator="PCSX2",
+        profile_id="pcsx2-shinkansen",
+        controller="shinkansen",
+        leds_supported=True,
+        serials=("SLPM-65148",),
+        keywords=("ryojou", "ryojo"),
+        notes="Native Shinkansen controller + full PINE LEDs & rumble.",
+    ),
+    GameCatalogEntry(
+        id="ps2-kyushu",
+        title="Train Simulator: Kyushu Shinkansen",
+        system="PlayStation 2",
+        emulator="PCSX2",
+        profile_id="pcsx2-shinkansen",
+        controller="shinkansen",
+        leds_supported=True,
+        serials=("SLPM-67006",),
+        keywords=("kyushu shinkansen", "kyushu"),
+        notes="Native Shinkansen controller + PINE EE telemetry (speed, ATC, door lamp).",
+    ),
+    # --- PS2 PCSX2 (Type 2 Required) ---
+    GameCatalogEntry(
+        id="ps2-ddg3",
+        title="Densha de Go! 3: Tsuukin-hen",
+        system="PlayStation 2",
+        emulator="PCSX2",
+        profile_id="pcsx2-type2",
+        controller="shinkansen",
+        leds_supported=False,
+        serials=("SLPM-62052", "SLPM-62051"),
+        keywords=("tsuukin", "tsukin", "go! 3", "go 3"),
+        notes="Set PCSX2 USB Port 1 -> Train Controller -> Type 2 (game does not use Shinkansen USB).",
+    ),
+    GameCatalogEntry(
+        id="ps2-tokyo-kyukou",
+        title="Train Simulator + Densha de Go! Tokyo Kyukou",
+        system="PlayStation 2",
+        emulator="PCSX2",
+        profile_id="pcsx2-type2",
+        controller="shinkansen",
+        leds_supported=False,
+        serials=("SLPM-65083",),
+        keywords=("tokyo kyukou", "kyukou", "tokyu"),
+        notes="Set PCSX2 USB Port 1 -> Train Controller -> Type 2.",
+    ),
+    GameCatalogEntry(
+        id="ps2-train-sim",
+        title="Ongakukan Train Simulator (Yamanote / Midousuji / Real)",
+        system="PlayStation 2",
+        emulator="RetroArch (LRPS2 / ARMSX2) or PCSX2 DS2",
+        profile_id="retroarch-lrps2",
+        controller="shinkansen",
+        leds_supported=False,
+        serials=("SLPM-65027", "SLPM-65432", "SLPM-65115"),
+        keywords=("train simulator real", "yamanote-sen", "midousuji", "midosuji"),
+        notes="Uses DualShock 2 step controls (enable LRPS2 / PCSX2 DualShock 2 mode).",
+    ),
+    # --- PS1 RetroArch / DuckStation (Live RAM Telemetry -> Shinkansen LEDs) ---
+    GameCatalogEntry(
+        id="ps1-nagoya",
+        title="Densha de Go! Nagoya Tetsudou-hen (Meitetsu)",
+        system="PlayStation 1",
+        emulator="RetroArch (Beetle PSX / SwanStation)",
+        profile_id="retroarch-ps1",
+        controller="shinkansen",
+        leds_supported=True,
+        serials=("SLPM-86424",),
+        keywords=("nagoya", "meitetsu"),
+        notes="Supports live PS1 RetroArch speed/ATC/door LED sync via UDP 55355.",
+    ),
+    GameCatalogEntry(
+        id="ps1-pro",
+        title="Densha de Go! Professional Shiyou",
+        system="PlayStation 1",
+        emulator="RetroArch (Beetle PSX / SwanStation)",
+        profile_id="retroarch-ps1",
+        controller="shinkansen",
+        leds_supported=True,
+        serials=("SLPM-86378", "SLPM-86705"),
+        keywords=("professional shiyou", "professional"),
+        notes="Supports live PS1 RetroArch speed/ATC/door LED sync via UDP 55355.",
+    ),
+    GameCatalogEntry(
+        id="ps1-kisha",
+        title="Kisha de Go!",
+        system="PlayStation 1",
+        emulator="RetroArch (Beetle PSX / SwanStation)",
+        profile_id="retroarch-ps1",
+        controller="shinkansen",
+        leds_supported=True,
+        serials=("SLPM-86449",),
+        keywords=("kisha de go", "kisha"),
+        notes="Supports live PS1 RetroArch speed/ATC/door LED sync via UDP 55355.",
+    ),
+    GameCatalogEntry(
+        id="ps1-ddg2",
+        title="Densha de Go! 2 (PS1)",
+        system="PlayStation 1",
+        emulator="RetroArch (Beetle PSX / SwanStation)",
+        profile_id="retroarch-ps1",
+        controller="shinkansen",
+        leds_supported=True,
+        serials=("SLPM-86142", "SLPM-86141"),
+        keywords=("densha de go! 2", "densha de go 2", "de go! 2", "de go 2"),
+        notes="Supports live PS1 RetroArch speed/ATC/door LED sync via UDP 55355.",
+    ),
+    GameCatalogEntry(
+        id="ps1-ddg1",
+        title="Densha de Go! (PS1)",
+        system="PlayStation 1",
+        emulator="RetroArch (Beetle PSX / SwanStation)",
+        profile_id="retroarch-ps1",
+        controller="shinkansen",
+        leds_supported=True,
+        serials=("SLPS-01150", "SLPM-86263", "SLPM-87212"),
+        keywords=("densha de go! (japan)", "densha de go (japan)", "slps01150"),
+        notes="Supports live PS1 RetroArch speed/ATC/door LED sync via UDP 55355.",
+    ),
+    # --- Other Consoles, Arcade, Switch, PC ---
+    GameCatalogEntry(
+        id="wii-shinkansen-ex",
+        title="Densha de Go! Shinkansen EX: Sanyou Shinkansen-hen",
+        system="Nintendo Wii",
+        emulator="RetroArch (Dolphin) / Dolphin",
+        profile_id="retroarch-wii",
+        controller="shinkansen",
+        leds_supported=False,
+        serials=("RD9J", "RD9J18"),
+        keywords=("shinkansen ex",),
+        notes="1:1 13P/7B+EB notch stepping for Wii Dolphin.",
+    ),
+    GameCatalogEntry(
+        id="n64-ddg64",
+        title="Densha de Go! 64",
+        system="Nintendo 64",
+        emulator="RetroArch (Mupen64Plus-Next / ParaLLEl N64)",
+        profile_id="retroarch-n64",
+        controller="shinkansen",
+        leds_supported=False,
+        keywords=("go! 64", "go 64", "ddg64"),
+        notes="Standard N64 controller step mode.",
+    ),
+    GameCatalogEntry(
+        id="dc-ddg2",
+        title="Densha de Go! 2 Kousoku-hen 3000-bandai",
+        system="Sega Dreamcast",
+        emulator="RetroArch (Flycast) / Flycast",
+        profile_id="retroarch-dreamcast",
+        controller="shinkansen",
+        leds_supported=False,
+        keywords=("kousoku", "3000-bandai", "3000bandai"),
+        notes="Dreamcast standard pad step mode.",
+    ),
+    GameCatalogEntry(
+        id="saturn-ex",
+        title="Densha de Go! EX (Sega Saturn)",
+        system="Sega Saturn",
+        emulator="RetroArch (Beetle Saturn / Kronos)",
+        profile_id="retroarch-saturn",
+        controller="shinkansen",
+        leds_supported=False,
+        keywords=("go! ex", "go ex"),
+        notes="Saturn 6-button pad step mode.",
+    ),
+    GameCatalogEntry(
+        id="psp-pocket",
+        title="Densha de Go! Pocket (Yamanote / Chuo / Osaka / Tokaido)",
+        system="PlayStation Portable",
+        emulator="RetroArch (PPSSPP) / PPSSPP",
+        profile_id="retroarch-psp",
+        controller="shinkansen",
+        leds_supported=False,
+        serials=("ULJM-05044", "ULJM-05076", "ULJM-05121", "ULJM-05158"),
+        keywords=("pocket",),
+        notes="PSP step pulser mode (5P/8B+EB).",
+    ),
+    GameCatalogEntry(
+        id="ds-shouwa",
+        title="Densha de Go! Tokubetsu-hen: Shouwa no Yamanotesen",
+        system="Nintendo DS",
+        emulator="RetroArch (melonDS / DeSmuME)",
+        profile_id="retroarch-ds",
+        controller="shinkansen",
+        leds_supported=False,
+        keywords=("shouwa", "showa", "tokubetsu"),
+        notes="Nintendo DS button step mode.",
+    ),
+    GameCatalogEntry(
+        id="mame-arcade",
+        title="Densha de Go! Arcade (Taito JC / MAME)",
+        system="Arcade (Taito JC)",
+        emulator="RetroArch (MAME) / MAME",
+        profile_id="retroarch-mame",
+        controller="shinkansen",
+        leds_supported=False,
+        keywords=("densha1", "densha2", "densha3", "taito jc"),
+        notes="Arcade step Inc/Dec mode (or choose retroarch-mame-analog for analog axes).",
+    ),
+    GameCatalogEntry(
+        id="ps3-railfan",
+        title="Railfan (Chuo / Keihan / Taiwan High Speed Rail)",
+        system="PlayStation 3",
+        emulator="RPCS3",
+        profile_id="rpcs3-railfan",
+        controller="shinkansen",
+        leds_supported=False,
+        keywords=("railfan", "taiwan high speed"),
+        notes="RPCS3 DualShock 3 step mode.",
+    ),
+    GameCatalogEntry(
+        id="switch-yamanote",
+        title="Densha de Go!! Hashirou Yamanote Sen",
+        system="Switch / PS4 / PC",
+        emulator="Ryujinx / Eden / Adapter",
+        profile_id="switch-yamanote",
+        controller="shinkansen",
+        leds_supported=False,
+        keywords=("hashirou", "hashiro", "yamanote sen"),
+        notes="Dual-stick mapping matching Two-Handle stick mode.",
+    ),
+    GameCatalogEntry(
+        id="pc-trainsim",
+        title="OpenBVE / BVE / JR East Train Simulator / Train Sim World",
+        system="PC / Mac / Linux",
+        emulator="Standalone PC Simulator",
+        profile_id="pc-trainsim",
+        controller="shinkansen",
+        leds_supported=False,
+        keywords=("openbve", "bve", "jr east", "train sim world"),
+        notes="LeftStickY=Power, RightStickY=Brake, Pedal=Horn.",
+    ),
+    # --- Jet de Go! Flight Simulator Titles ---
+    GameCatalogEntry(
+        id="jet-ps2-title",
+        title="Jet de Go! 2: Let's Go By Airliner",
+        system="PlayStation 2",
+        emulator="PCSX2 / RetroArch (LRPS2)",
+        profile_id="jet-ps2",
+        controller="jet",
+        leds_supported=False,
+        serials=("SLPM-62171", "SLPM-65080"),
+        keywords=("jet de go! 2", "jet de go 2"),
+        notes="Jet de Go! PS1/USB yoke + analog throttle.",
+    ),
+    GameCatalogEntry(
+        id="jet-psp-title",
+        title="Jet de Go! Pocket",
+        system="PlayStation Portable",
+        emulator="RetroArch (PPSSPP) / PPSSPP",
+        profile_id="jet-psp",
+        controller="jet",
+        leds_supported=False,
+        serials=("ULJM-05074",),
+        keywords=("jet de go! pocket", "jet de go pocket"),
+        notes="Jet de Go! yoke + stepped throttle.",
+    ),
+    GameCatalogEntry(
+        id="jet-ps1-title",
+        title="Jet de Go! Let's Go By Airliner",
+        system="PlayStation 1",
+        emulator="RetroArch (Beetle PSX / SwanStation) / DuckStation",
+        profile_id="jet-ps1",
+        controller="jet",
+        leds_supported=False,
+        serials=("SLPS-02387", "SLPM-86452"),
+        keywords=("jet de go", "airliner"),
+        notes="Jet de Go! yoke + stepped throttle.",
+    ),
+    GameCatalogEntry(
+        id="flight-sim-title",
+        title="Pilotwings / Ace Combat / MSFS / X-Plane / FlightGear",
+        system="Multi-System / PC",
+        emulator="RetroArch / PCSX2 / Dolphin / PC Flight Sims",
+        profile_id="flight-sim",
+        controller="jet",
+        leds_supported=False,
+        keywords=("pilotwings", "ace combat", "sky odyssey", "aerowings", "flightgear", "x-plane", "msfs"),
+        notes="Universal analog flight yoke & trigger throttle.",
+    ),
+)
+
+GAME_CATALOG_MAP: dict[str, GameCatalogEntry] = {g.id: g for g in GAME_CATALOG}
+
+
+def resolve_game_entry(game_id: str) -> GameCatalogEntry:
+    """Resolve a GameCatalogEntry by its canonical ID."""
+    key = game_id.strip().lower()
+    if key not in GAME_CATALOG_MAP:
+        raise ValueError(f"Unknown game ID {game_id!r}")
+    return GAME_CATALOG_MAP[key]
+
+
+def match_game_entry(
+    title: str = "",
+    *,
+    serial: str = "",
+    system: str = "",
+    emulator: str = "",
+    controller: str = "auto",
+) -> GameCatalogEntry | None:
+    """Match a running game's serial, title, and system/emulator hints to a GAME_CATALOG entry."""
+    norm_serial = _norm_game_text(serial)
+    norm_title = _norm_game_text(title)
+    lower_title = (title or "").strip().lower()
+    norm_sys = _norm_game_text(system)
+    norm_emu = _norm_game_text(emulator)
+
+    candidates = [
+        g for g in GAME_CATALOG if controller in ("auto", "") or g.controller == controller
+    ]
+
+    if norm_serial:
+        for g in candidates:
+            for s in g.serials:
+                if _norm_game_text(s) == norm_serial or _norm_game_text(s) in norm_serial:
+                    return g
+    if norm_title:
+        for g in candidates:
+            for s in g.serials:
+                if _norm_game_text(s) in norm_title:
+                    return g
+
+    def _matches_platform(g: GameCatalogEntry) -> bool:
+        gsys = _norm_game_text(g.system)
+        gemu = _norm_game_text(g.emulator)
+        if norm_sys:
+            sys_tokens = {
+                "ps2": ("playstation2", "ps2", "pcsx2", "lrps2"),
+                "ps1": ("playstation1", "playstation", "ps1", "psx", "duckstation", "swanstation", "beetlepsx", "pcsx"),
+                "psp": ("playstationportable", "psp", "ppsspp"),
+                "n64": ("nintendo64", "n64", "mupen64", "parallel"),
+                "dc": ("dreamcast", "flycast"),
+                "sat": ("saturn", "kronos", "yabause", "yabasanshiro"),
+                "wii": ("wii", "dolphin"),
+                "nds": ("nintendods", "nds", "melonds", "desmume"),
+                "mame": ("arcade", "mame"),
+            }
+            for toks in sys_tokens.values():
+                if any(t in norm_sys for t in toks):
+                    if any(t in gsys or t in gemu for t in toks):
+                        return True
+                    # Reject PlayStation 1 match when system clearly says Nintendo/PSP/etc. (unless Flight Sim universal)
+                    if g.profile_id != "flight-sim":
+                        return False
+        if norm_emu and "pcsx2" in norm_emu and "ps2" not in gsys and g.profile_id != "flight-sim":
+            return False
+        return True
+
+    if lower_title or norm_title:
+        for g in candidates:
+            if not _matches_platform(g):
+                continue
+            for kw in g.keywords:
+                if kw in lower_title or _norm_game_text(kw) in norm_title:
+                    return g
+        # Broad PS1 Densha de Go! title fallback when RetroArch runs an unrecognized filename
+        if ("denshadego" in norm_title or "densha de go" in lower_title) and _matches_platform(
+            GAME_CATALOG_MAP["ps1-ddg1"]
+        ):
+            if norm_sys and ("ps1" in norm_sys or "playstation" in norm_sys or "psx" in norm_sys):
+                return GAME_CATALOG_MAP["ps1-ddg1"]
+    return None
 
 
 def resolve_profile(name: str) -> ControllerProfile:
